@@ -1,0 +1,32 @@
+# ============================================================
+# Codex Dedicated Profile Configuration
+# Targets the local CodexAssistant GPU Proxy (127.0.0.1:8000).
+# Keeps official ~/.codex/config.toml completely clean.
+# ============================================================
+suppress_unstable_features_warning = true
+model = "gpt-4o"
+model_provider = "assistant-gpu-proxy"
+model_reasoning_effort = "low"
+model_context_window = 115200
+model_auto_compact_token_limit = 101376
+tool_output_token_limit = 12000
+
+[model_providers.assistant-gpu-proxy]
+name = "CodexAssistant Dual-T4 GPU Proxy"
+base_url = "http://127.0.0.1:8000/v1"
+wire_api = "responses"
+
+[features]
+multi_agent = false
+multi_agent_v2 = true
+subagent_thread_environments = true
+runtime_agent_instances = true
+
+[agents]
+max_concurrent_threads_per_session = 4
+
+[windows]
+sandbox = "elevated"
+
+
+

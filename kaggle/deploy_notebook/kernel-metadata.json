@@ -1,0 +1,21 @@
+{
+  "id": "rohitvijayadapa/assistant-worker-rohitvijayadapa",
+  "title": "Assistant Worker (rohitvijayadapa)",
+  "code_file": "worker.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "machine_shape": "NvidiaTeslaT4",
+  "enable_internet": "true",
+  "docker_image_pinning_type": "latest",
+  "dataset_sources": [
+    "rohitvijayadapa/ornith-runtime-wheels",
+    "rohitvijayadapa/ornith-runtime-cuda12-sm75",
+    "saitejavenkatavinay/qwen36-35b-a3b-q4km",
+    "saitejavenkatavinay/qwen36-35b-mmproj"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

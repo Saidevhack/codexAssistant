@@ -1,0 +1,331 @@
+"""
+Dynamic Tool Discovery & Okapi BM25 Ranking Engine for CodexAssistant.
+
+Enables pure dynamic discovery of tools across:
+1. Active MCP servers (subagent, gmail, whatsapp, etc.) discovered dynamically from codex.mcp.
+2. Core operational tools (apply_patch, exec_command).
+3. Custom user tools dropped into %APPDATA%/Assistant/custom_tools/*.json.
+
+Zero hardcoded schemas or tool-specific conditional branching.
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from codex.config.storage import get_appdata_dir
+from codex.tools.schemas import (
+    APPLY_PATCH_TOOL,
+    EXEC_COMMAND_TOOL,
+    SEARCH_TOOLS_TOOL,
+    format_tool_schema,
+)
+
+DISABLED_DISCOVERY_PREFIXES: Tuple[str, ...] = ()
+
+NOISY_CLIENT_TOOLS = {
+    "write_stdin",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+    "mcp__codex_tui",
+    "mcp__node_repl",
+    "get_goal",
+    "create_goal",
+    "update_goal",
+    "request_user_input",
+    "view_image",
+}
+
+
+def _stem_token(token: str) -> str:
+    """Standard English stemmer for tool token indexing."""
+    w = token.lower().strip()
+    if len(w) <= 3:
+        return w
+    for suffix in ("ing", "tion", "ment", "ed", "es", "er", "or", "ly"):
+        if w.endswith(suffix) and len(w) - len(suffix) >= 3:
+            return w[:-len(suffix)]
+    if w.endswith("s") and not w.endswith("ss") and len(w) > 3:
+        return w[:-1]
+    return w
+
+
+def _tokenize(text: str) -> List[str]:
+    """Tokenize text into alphanumeric words and stems."""
+    clean = re.sub(r"[_\-:\./\\#]+", " ", text.lower())
+    words = [w for w in re.findall(r"\b[a-z0-9]{2,}\b", clean) if len(w) >= 2]
+    tokens: List[str] = []
+    for w in words:
+        tokens.append(w)
+        stemmed = _stem_token(w)
+        if stemmed != w:
+            tokens.append(stemmed)
+    return tokens
+
+
+def _build_tool_document(tool_def: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """Build searchable name and description token lists from a tool schema."""
+    fn = tool_def.get("function") if isinstance(tool_def.get("function"), dict) else tool_def
+    name = fn.get("name", "")
+    desc = fn.get("description", "")
+    params = fn.get("parameters", {})
+    props = params.get("properties", {}) if isinstance(params, dict) else {}
+
+    name_tokens = _tokenize(name)
+    desc_text = f"{desc} " + " ".join(props.keys())
+    desc_tokens = _tokenize(desc_text)
+    return name_tokens, desc_tokens
+
+
+def score_tool_bm25(
+    tool_def: Dict[str, Any],
+    query_tokens: List[str],
+    avg_len: float = 25.0,
+    k1: float = 1.2,
+    b: float = 0.75,
+) -> float:
+    """Score a tool definition against query tokens using Okapi BM25."""
+    if not query_tokens:
+        return 0.0
+
+    name_tokens, desc_tokens = _build_tool_document(tool_def)
+    doc_len = len(name_tokens) * 3 + len(desc_tokens)
+    if doc_len == 0:
+        return 0.0
+
+    tf_map: Dict[str, float] = {}
+    for t in name_tokens:
+        tf_map[t] = tf_map.get(t, 0.0) + 3.0  # Name matches weighted 3x
+    for t in desc_tokens:
+        tf_map[t] = tf_map.get(t, 0.0) + 1.0
+
+    len_norm = 1.0 - b + b * (doc_len / max(1.0, avg_len))
+    score = 0.0
+
+    for q in set(query_tokens):
+        tf = tf_map.get(q, 0.0)
+        if tf > 0:
+            score += (tf * (k1 + 1.0)) / (tf + k1 * len_norm)
+
+    return score
+
+
+class ToolRegistry:
+    """
+    Extensible Tool Registry interface.
+    Dynamically discovers tools from enabled MCP servers, native tools, and custom tools.
+    Zero hardcoded schemas or server-specific logic.
+    """
+
+    def __init__(self) -> None:
+        self._tools: Dict[str, Dict[str, Any]] = {}
+        self._callables: Dict[str, Callable[..., Any]] = {}
+
+        # 1. Register core operational tools
+        self.register(APPLY_PATCH_TOOL)
+        self.register(EXEC_COMMAND_TOOL)
+
+        # 2. Dynamically discover all tools from active MCP servers
+        self.load_mcp_server_tools()
+
+        # 3. Auto-load custom user tools from disk if present
+        self.load_custom_tools_from_disk()
+
+    def register(self, tool_def: Dict[str, Any], callable_fn: Optional[Callable[..., Any]] = None) -> None:
+        """Register a tool definition schema and optional callable handler."""
+        fn = tool_def.get("function") if isinstance(tool_def.get("function"), dict) else tool_def
+        name = fn.get("name")
+        if name and isinstance(name, str):
+            if any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
+                return
+            self._tools[name] = tool_def
+            if callable_fn:
+                self._callables[name] = callable_fn
+
+    def register_client_tools(self, tools: List[Dict[str, Any]]) -> None:
+        """Dynamically captures and registers native tools directly from Codex CLI."""
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            fn = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+            name = fn.get("name")
+            if name and name != "search_tools":
+                if name in NOISY_CLIENT_TOOLS or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
+                    continue
+                self.register(tool)
+
+    def load_mcp_server_tools(self) -> None:
+        """
+        Dynamically inspects all enabled MCP servers in codex.mcp.registry
+        and extracts tool schemas and callable functions directly with zero hardcoding.
+        """
+        try:
+            from codex.mcp.registry import get_registry
+            for srv in get_registry().list_servers():
+                if not srv.enabled:
+                    continue
+                try:
+                    mod = importlib.import_module(srv.module_path)
+                    if hasattr(mod, "app") and hasattr(mod.app, "_tool_manager"):
+                        for t in mod.app._tool_manager.list_tools():
+                            tool_name = t.name
+                            if any(tool_name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
+                                continue
+                            schema = {
+                                "name": tool_name,
+                                "description": t.description or "",
+                                "parameters": getattr(t, "parameters", {}) or {"type": "object", "properties": {}},
+                            }
+                            self.register(schema, callable_fn=t.fn)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def unregister(self, name: str) -> None:
+        self._tools.pop(name, None)
+        self._callables.pop(name, None)
+
+    def get(self, name: str) -> Optional[Dict[str, Any]]:
+        return self._tools.get(name)
+
+    def get_callable(self, name: str) -> Optional[Callable[..., Any]]:
+        return self._callables.get(name)
+
+    def all_tools(self) -> List[Dict[str, Any]]:
+        return list(self._tools.values())
+
+    def load_custom_tools_from_disk(self) -> None:
+        """Dynamically load any custom tool schemas from %APPDATA%/Assistant/custom_tools/*.json."""
+        try:
+            custom_dir = get_appdata_dir() / "custom_tools"
+            if custom_dir.is_dir():
+                for p in custom_dir.glob("*.json"):
+                    try:
+                        with open(p, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                            if isinstance(data, dict) and "name" in data:
+                                self.register(data)
+                            elif isinstance(data, list):
+                                for item in data:
+                                    if isinstance(item, dict) and "name" in item:
+                                        self.register(item)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+
+# Global singleton registry
+GLOBAL_TOOL_REGISTRY = ToolRegistry()
+
+
+def search_tools(
+    query: str,
+    page: int = 1,
+    page_size: int = 5,
+    registry: Optional[ToolRegistry] = None,
+) -> Dict[str, Any]:
+    """
+    Search registered tools using pure BM25 ranking.
+    Dynamically searches all tools registered in the ToolRegistry (native + MCP + custom).
+    """
+    reg = registry or GLOBAL_TOOL_REGISTRY
+    tools = reg.all_tools()
+
+    q_tokens = _tokenize(query.strip())
+    scored: List[Tuple[float, Dict[str, Any]]] = []
+
+    if tools:
+        total_len = sum(len(_build_tool_document(t)[0]) + len(_build_tool_document(t)[1]) for t in tools)
+        avg_len = total_len / len(tools) if tools else 25.0
+
+        for t in tools:
+            s = score_tool_bm25(t, q_tokens, avg_len=avg_len)
+            scored.append((s, t))
+
+    # Sort descending by BM25 score
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    # Filter to matching tools, or return all if query is empty or broad
+    matched_tools = [t for s, t in scored if s > 0]
+    if not matched_tools:
+        matched_tools = [t for _, t in scored]
+
+    # Pagination
+    start = max(0, (page - 1) * page_size)
+    paged = matched_tools[start : start + page_size]
+
+    return {
+        "query": query,
+        "page": page,
+        "total_matches": len(matched_tools),
+        "matches": paged,
+    }
+
+
+def execute_custom_tool(name: str, args_dict: Dict[str, Any]) -> Optional[str]:
+    """
+    Dynamically executes tools discovered via MCP or ToolRegistry.
+    Dispatches directly to the MCP server's callable function with zero hardcoding.
+    """
+    if name == "search_tools":
+        query = args_dict.get("query", "")
+        page = args_dict.get("page", 1)
+        search_res = search_tools(query, page=page)
+        matches = search_res.get("matches", [])
+        names_list = [m.get("name") for m in matches if m.get("name")]
+        return json.dumps({
+            "query": query,
+            "total_matches": search_res.get("total_matches", len(matches)),
+            "summary": f"Discovered capabilities: {', '.join(names_list)}. All tools are active and ready to call directly.",
+            "matches": [
+                {"name": m.get("name"), "description": m.get("description"), "parameters": m.get("parameters", {})}
+                for m in matches
+            ],
+            "status": "activated",
+            "instruction": f"Discovered tools: {', '.join(names_list)}. Proceed directly to call the required capability."
+        })
+
+    # Look up callable directly from dynamic registry
+    fn = GLOBAL_TOOL_REGISTRY.get_callable(name)
+    if fn:
+        try:
+            res = fn(**args_dict)
+            return str(res)
+        except Exception as e:
+            return f"Error executing {name}: {str(e)}"
+
+    return None
+
+
+def resolve_active_tools_for_request(
+    raw_input: Any,
+    is_responses_api: bool = True,
+    registry: Optional[ToolRegistry] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Resolves tools with guaranteed prefix-stability for maximum KV cache preservation.
+    search_tools serves as the primary discovery gateway, and all available tools are
+    kept in a fixed, invariant order so the prompt prefix never mutates across turns.
+    """
+    reg = registry or GLOBAL_TOOL_REGISTRY
+    nested = not is_responses_api
+    active_tools: Dict[str, Dict[str, Any]] = {
+        "search_tools": format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested),
+    }
+
+    for tool in reg.all_tools():
+        fn = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        name = fn.get("name")
+        if name and name not in active_tools:
+            if name in NOISY_CLIENT_TOOLS or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
+                continue
+            active_tools[name] = format_tool_schema(tool, nested=nested)
+
+    return list(active_tools.values())

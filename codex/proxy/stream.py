@@ -1,0 +1,358 @@
+"""
+SSE streaming transformations and thinking synthesis for Codex Assistant.
+Converts upstream Qwen reasoning deltas into visible inline thinking blockquotes
+in the official OpenAI Codex CLI terminal, and supports instant Think-Stop suppression.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from typing import Any, Dict, Generator, List, Optional, Tuple
+
+
+def _build_synthetic_msg_done_frames(
+    msg_id: str,
+    full_text: str,
+    phase: Optional[str] = None,
+) -> str:
+    """Build the SSE completion events closing a synthetic thinking assistant message."""
+    cpart_done = {
+        "type": "response.content_part.done",
+        "content_index": 0,
+        "item_id": msg_id,
+        "part": {"type": "output_text", "text": full_text, "annotations": [], "logprobs": []},
+    }
+    text_done = {
+        "type": "response.output_text.done",
+        "content_index": 0,
+        "item_id": msg_id,
+        "text": full_text,
+    }
+    msg_item: Dict[str, Any] = {
+        "id": msg_id,
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": full_text, "annotations": [], "logprobs": []}],
+    }
+    if phase:
+        msg_item["phase"] = phase
+    msg_done = {"type": "response.output_item.done", "item": msg_item}
+    return (
+        f"event: response.output_text.done\ndata: {json.dumps(text_done, ensure_ascii=False)}\n\n"
+        f"event: response.content_part.done\ndata: {json.dumps(cpart_done, ensure_ascii=False)}\n\n"
+        f"event: response.output_item.done\ndata: {json.dumps(msg_done, ensure_ascii=False)}\n\n"
+    )
+
+
+def iter_sse_blocks(
+    line_iter: Generator[str, None, None]
+) -> Generator[Tuple[str, Optional[Dict[str, Any]], str], None, None]:
+    """Group incoming SSE text lines into complete (event_name, data_json, raw_block) tuples."""
+    lines: List[str] = []
+    for line in line_iter:
+        if line == "":
+            if lines:
+                event_name = ""
+                data_lines: List[str] = []
+                for l in lines:
+                    if l.startswith("event:"):
+                        event_name = l[6:].strip()
+                    elif l.startswith("data:"):
+                        data_lines.append(l[5:].lstrip(" "))
+                raw_block = "\n".join(lines)
+                data_json = None
+                if data_lines:
+                    try:
+                        data_json = json.loads("\n".join(data_lines))
+                    except Exception:
+                        data_json = None
+                yield event_name, data_json, raw_block
+                lines = []
+        else:
+            lines.append(line)
+    if lines:
+        event_name = ""
+        data_lines = []
+        for l in lines:
+            if l.startswith("event:"):
+                event_name = l[6:].strip()
+            elif l.startswith("data:"):
+                data_lines.append(l[5:].lstrip(" "))
+        raw_block = "\n".join(lines)
+        data_json = None
+        if data_lines:
+            try:
+                data_json = json.loads("\n".join(data_lines))
+            except Exception:
+                data_json = None
+        yield event_name, data_json, raw_block
+
+
+def transform_responses_stream(
+    block_iter: Generator[Tuple[str, Optional[Dict[str, Any]], str], None, None],
+    show_thinking: bool = True,
+) -> Generator[str, None, None]:
+    """
+    Transform upstream /v1/responses SSE stream.
+    When show_thinking=True, translates upstream reasoning deltas into visible output_text.delta
+    wrapped in a blockquote (> 💭 **Thinking:**\n> ...) and streams the final answer directly
+    underneath a separator divider into the exact same assistant message.
+    When show_thinking=False, suppresses all reasoning items and deltas cleanly.
+    """
+    synthetic_msg_id = f"msg_think_{int(time.time() * 1000)}"
+    has_thinking = False
+    in_reasoning = False
+    sent_divider = False
+    synthetic_msg_closed = False
+    has_function_call = False
+    upstream_msg_phase = "final_answer"
+    reasoning_item_id = None
+    accumulated_parts: List[str] = []
+
+    for event_name, data_json, raw_block in block_iter:
+        if not data_json or not isinstance(data_json, dict):
+            yield raw_block + "\n\n"
+            continue
+
+        dtype = data_json.get("type", event_name)
+
+        # -------------------------------------------------------------
+        # Mode A: Thinking Disabled (THINK STOP / OFF)
+        # -------------------------------------------------------------
+        if not show_thinking:
+            if dtype == "response.reasoning_text.delta":
+                continue
+            if dtype in ("response.output_item.added", "response.output_item.done"):
+                item = data_json.get("item", {})
+                if isinstance(item, dict) and item.get("type") == "reasoning":
+                    continue
+            if dtype in ("response.completed", "response.incomplete"):
+                resp_obj = data_json.get("response", {})
+                if isinstance(resp_obj, dict) and isinstance(resp_obj.get("output"), list):
+                    resp_obj["output"] = [
+                        o for o in resp_obj["output"]
+                        if not (isinstance(o, dict) and o.get("type") == "reasoning")
+                    ]
+                    data_json["response"] = resp_obj
+                yield f"event: {dtype}\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
+                return
+
+            ev_prefix = f"event: {event_name}\n" if event_name else ""
+            yield f"{ev_prefix}data: {json.dumps(data_json, ensure_ascii=False)}\n\n"
+            continue
+
+        # -------------------------------------------------------------
+        # Mode B: Thinking Enabled (Visible Thinking in Official Codex TUI)
+        # -------------------------------------------------------------
+        if dtype == "response.output_item.added":
+            item = data_json.get("item", {})
+            if item.get("type") == "reasoning":
+                has_thinking = True
+                in_reasoning = True
+                reasoning_item_id = item.get("id")
+                header_text = "> 💭 **Thinking:**\n> "
+                accumulated_parts.append(header_text)
+                msg_added = {
+                    "type": "response.output_item.added",
+                    "item": {
+                        "id": synthetic_msg_id,
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [],
+                    },
+                }
+                cpart_added = {
+                    "type": "response.content_part.added",
+                    "content_index": 0,
+                    "item_id": synthetic_msg_id,
+                    "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []},
+                }
+                header_delta = {
+                    "type": "response.output_text.delta",
+                    "content_index": 0,
+                    "item_id": synthetic_msg_id,
+                    "delta": header_text,
+                }
+                yield (
+                    f"event: response.output_item.added\ndata: {json.dumps(msg_added, ensure_ascii=False)}\n\n"
+                    f"event: response.content_part.added\ndata: {json.dumps(cpart_added, ensure_ascii=False)}\n\n"
+                    f"event: response.output_text.delta\ndata: {json.dumps(header_delta, ensure_ascii=False)}\n\n"
+                )
+                continue
+
+            elif item.get("type") == "message":
+                if item.get("phase"):
+                    upstream_msg_phase = item.get("phase")
+                if has_thinking:
+                    in_reasoning = False
+                    if not synthetic_msg_closed and not sent_divider:
+                        sent_divider = True
+                        div_text = "\n\n---\n\n"
+                        accumulated_parts.append(div_text)
+                        divider_delta = {
+                            "type": "response.output_text.delta",
+                            "content_index": 0,
+                            "item_id": synthetic_msg_id,
+                            "delta": div_text,
+                        }
+                        yield f"event: response.output_text.delta\ndata: {json.dumps(divider_delta, ensure_ascii=False)}\n\n"
+                    # Suppress separate message added event so final answer connects seamlessly
+                    continue
+
+            elif item.get("type") == "function_call":
+                has_function_call = True
+                if has_thinking and not synthetic_msg_closed:
+                    in_reasoning = False
+                    call_name = item.get("name", "tool")
+                    tool_banner = f"\n\n⚙️ **Calling tool:** `{call_name}`...\n\n"
+                    accumulated_parts.append(tool_banner)
+                    tool_delta = {
+                        "type": "response.output_text.delta",
+                        "content_index": 0,
+                        "item_id": synthetic_msg_id,
+                        "delta": tool_banner,
+                    }
+                    full_text = "".join(accumulated_parts)
+                    synthetic_msg_closed = True
+                    yield f"event: response.output_text.delta\ndata: {json.dumps(tool_delta, ensure_ascii=False)}\n\n"
+                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=upstream_msg_phase)
+                ev_prefix = f"event: {event_name}\n" if event_name else ""
+                yield f"{ev_prefix}data: {json.dumps(data_json, ensure_ascii=False)}\n\n"
+                continue
+
+        elif dtype == "response.reasoning_text.delta":
+            delta_text = data_json.get("delta", "")
+            if in_reasoning and delta_text:
+                # Suppress accidental tool XML control tags from leaking into visible user thinking
+                delta_text = re.sub(r"</?(?:tool_call|function|parameter)(?:=[^>]+)?>", "", delta_text)
+            # Check if model prematurely switched to final answer inside reasoning delta
+            div_match = re.search(r"(?:\r?\n\s*(?:---+|———+)\s*(?:\r?\n|$))", delta_text)
+            if div_match and in_reasoning:
+                in_reasoning = False
+                sent_divider = True
+                pre = delta_text[:div_match.start()].replace("\n", "\n> ")
+                post = delta_text[div_match.end():]
+                div_text = "\n\n---\n\n"
+
+                parts_to_send = []
+                if pre:
+                    accumulated_parts.append(pre)
+                    parts_to_send.append(pre)
+                accumulated_parts.append(div_text)
+                parts_to_send.append(div_text)
+                if post:
+                    accumulated_parts.append(post)
+                    parts_to_send.append(post)
+
+                combined_delta = "".join(parts_to_send)
+                vis_delta = {
+                    "type": "response.output_text.delta",
+                    "content_index": 0,
+                    "item_id": synthetic_msg_id,
+                    "delta": combined_delta,
+                }
+                yield f"event: response.output_text.delta\ndata: {json.dumps(vis_delta, ensure_ascii=False)}\n\n"
+                continue
+
+            if in_reasoning:
+                formatted_delta = delta_text.replace("\n", "\n> ")
+            else:
+                formatted_delta = delta_text  # Clean final answer text without blockquote prefix!
+
+            accumulated_parts.append(formatted_delta)
+            vis_delta = {
+                "type": "response.output_text.delta",
+                "content_index": 0,
+                "item_id": synthetic_msg_id,
+                "delta": formatted_delta,
+            }
+            yield f"event: response.output_text.delta\ndata: {json.dumps(vis_delta, ensure_ascii=False)}\n\n"
+            continue
+
+        elif dtype == "response.output_item.done":
+            item = data_json.get("item", {})
+            if item.get("type") == "function_call":
+                has_function_call = True
+            if item.get("type") == "reasoning" or item.get("id") == reasoning_item_id:
+                in_reasoning = False
+                continue
+            elif item.get("type") == "message":
+                if item.get("phase"):
+                    upstream_msg_phase = item.get("phase")
+                if has_thinking:
+                    if not synthetic_msg_closed:
+                        synthetic_msg_closed = True
+                        full_text = "".join(accumulated_parts)
+                        yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=upstream_msg_phase)
+                    continue
+
+        elif dtype == "response.output_text.delta":
+            if has_thinking:
+                if not synthetic_msg_closed:
+                    delta_text = data_json.get("delta", "")
+                    accumulated_parts.append(delta_text)
+                    data_json["item_id"] = synthetic_msg_id
+                    data_json["content_index"] = 0
+                    yield f"event: response.output_text.delta\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
+                continue
+
+        elif dtype in ("response.content_part.added", "response.content_part.done", "response.output_text.done"):
+            if has_thinking:
+                continue
+
+        elif dtype in ("response.completed", "response.incomplete"):
+            if has_thinking:
+                resp_obj = data_json.get("response", {})
+                output_list = resp_obj.get("output", []) if isinstance(resp_obj.get("output"), list) else []
+                if any(isinstance(o, dict) and o.get("type") == "function_call" for o in output_list):
+                    has_function_call = True
+                if not synthetic_msg_closed:
+                    synthetic_msg_closed = True
+                    full_text = "".join(accumulated_parts)
+                    terminal_phase = upstream_msg_phase or (None if has_function_call else "final_answer")
+                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=terminal_phase)
+                else:
+                    full_text = "".join(accumulated_parts)
+
+                new_output = []
+                found_msg = False
+                for out_item in output_list:
+                    if out_item.get("type") == "message":
+                        if not found_msg:
+                            msg_entry = {
+                                "id": synthetic_msg_id,
+                                "type": "message",
+                                "role": "assistant",
+                                "status": "completed",
+                                "content": [{"type": "output_text", "text": full_text, "annotations": [], "logprobs": []}],
+                            }
+                            resolved_phase = upstream_msg_phase or out_item.get("phase") or "final_answer"
+                            msg_entry["phase"] = resolved_phase
+                            new_output.append(msg_entry)
+                            found_msg = True
+                    else:
+                        new_output.append(out_item)
+                if not found_msg:
+                    msg_entry = {
+                        "id": synthetic_msg_id,
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": full_text, "annotations": [], "logprobs": []}],
+                    }
+                    resolved_phase = upstream_msg_phase or (None if has_function_call else "final_answer")
+                    if resolved_phase:
+                        msg_entry["phase"] = resolved_phase
+                    new_output.insert(0, msg_entry)
+                resp_obj["output"] = new_output
+                data_json["response"] = resp_obj
+                yield f"event: {dtype}\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
+                return
+            else:
+                yield f"event: {dtype}\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
+                return
+
+        ev_prefix = f"event: {event_name}\n" if event_name else ""
+        yield f"{ev_prefix}data: {json.dumps(data_json, ensure_ascii=False)}\n\n"

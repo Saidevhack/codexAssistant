@@ -1,0 +1,89 @@
+# ==============================================================================
+# CodexAssistant Git Ignore Rules
+# Protects secrets, credentials, virtual environments, caches, and runtime state
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Environment Secrets & API Credentials (NEVER COMMIT)
+# ------------------------------------------------------------------------------
+.env
+*.env
+!.env.example
+.env.*.local
+kaggle.json
+**/kaggle.json
+credentials.json
+**/credentials.json
+token.json
+**/token.json
+token.pickle
+**/token.pickle
+*.pem
+*.key
+*.cert
+*.pfx
+
+# ------------------------------------------------------------------------------
+# 2. Virtual Environments & Local Package Trees
+# ------------------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ------------------------------------------------------------------------------
+# 3. Node.js & Daemon Dependencies
+# ------------------------------------------------------------------------------
+node_modules/
+**/node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ------------------------------------------------------------------------------
+# 4. Python Cache & Build Artifacts
+# ------------------------------------------------------------------------------
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# ------------------------------------------------------------------------------
+# 5. Logs, Scratch & Runtime State
+# ------------------------------------------------------------------------------
+logs/
+*.log
+**/*.log
+scratch/
+.tmp/
+tmp/
+*.thinking_state.json
+active_workspace.txt
+whatsapp_auth/
+**/whatsapp_auth/
+.assistant_codex/
+data/*.sqlite3*
+*.sqlite
+*.sqlite3
+*.db
+
+# ------------------------------------------------------------------------------
+# 6. Operating System & Editor Artifacts
+# ------------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
