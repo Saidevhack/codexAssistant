@@ -345,7 +345,17 @@ def sanitize_upstream_request(
                 # Preserve function_call in input history (ensure arguments is a valid string for upstream)
                 if item.get("type") == "function_call":
                     args = item.get("arguments")
-                    if isinstance(args, dict):
+                    if isinstance(args, str):
+                        try:
+                            parsed_args = json.loads(args)
+                            if isinstance(parsed_args, dict) and "cmd" in parsed_args and "command" not in parsed_args:
+                                parsed_args["command"] = parsed_args["cmd"]
+                                item["arguments"] = json.dumps(parsed_args, ensure_ascii=False)
+                        except Exception:
+                            pass
+                    elif isinstance(args, dict):
+                        if "cmd" in args and "command" not in args:
+                            args["command"] = args["cmd"]
                         item["arguments"] = json.dumps(args, ensure_ascii=False)
                     clean_input.append(item)
                     continue

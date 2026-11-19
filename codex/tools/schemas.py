@@ -53,7 +53,8 @@ APPLY_PATCH_TOOL: Dict[str, Any] = {
 EXEC_COMMAND_TOOL: Dict[str, Any] = {
     "name": "exec_command",
     "description": (
-        "Execute terminal actions (e.g. git commands, npm build/test, pip install, running scripts). "
+        "Execute terminal actions and shell commands on Sai's Windows machine using PowerShell or CMD "
+        "(e.g. current time, date, Get-Date, git, npm build/test, pip install, running scripts). "
         "STRICTLY FORBIDDEN: Do NOT use this tool to read, display, or inspect source code files "
         "(e.g. cat, type, Get-Content, head, tail, more, Select-String). "
         "For all code reading, file inspections, codebase audits, and finding bugs, you MUST use subagent_delegate or subagent_inspect."
@@ -63,8 +64,12 @@ EXEC_COMMAND_TOOL: Dict[str, Any] = {
         "properties": {
             "command": {
                 "type": "string",
-                "description": "The command string to execute in the terminal (git, npm, build, test, etc. - NEVER cat/type/Get-Content).",
-            }
+                "description": "The command string to execute in the terminal (e.g. Get-Date, git status, npm test).",
+            },
+            "cmd": {
+                "type": "string",
+                "description": "Alias for command string to execute in the terminal.",
+            },
         },
         "required": ["command"],
     },

@@ -353,9 +353,43 @@ def resolve_active_tools_for_request(
     registry: Optional[ToolRegistry] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Resolves tools with guaranteed prefix-stability for 100% KV cache preservation.
-    search_tools serves as the primary discovery gateway, and the top-level tool list
-    is kept strictly invariant at Token 0 so the prompt prefix never mutates across turns.
+    Dynamically resolves active tools:
+    1. Keeps search_tools as the primary discovery gateway at Token 0.
+    2. Inspects conversation history (raw_input). When a search_tools output in history
+       contains discovered tools (tools_attached or matches), those schemas are
+       dynamically activated and appended for subsequent turns so the model can invoke them.
     """
+    reg = registry or GLOBAL_TOOL_REGISTRY
     nested = not is_responses_api
-    return [format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested)]
+    active_tools: Dict[str, Dict[str, Any]] = {
+        "search_tools": format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested),
+    }
+
+    discovered_names: set[str] = set()
+    if isinstance(raw_input, list):
+        for item in raw_input:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "function_call_output" or item.get("role") == "tool":
+                out_content = item.get("output") or item.get("content") or ""
+                if isinstance(out_content, str) and out_content.strip():
+                    try:
+                        data = json.loads(out_content)
+                        if isinstance(data, dict):
+                            for t in data.get("tools_attached", []):
+                                if isinstance(t, str):
+                                    discovered_names.add(t)
+                            for m in data.get("matches", []):
+                                if isinstance(m, dict) and m.get("name"):
+                                    discovered_names.add(m["name"])
+                    except Exception:
+                        pass
+
+    for name in sorted(discovered_names):
+        if name in active_tools or name in NOISY_CLIENT_TOOLS or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
+            continue
+        tool_def = reg.get(name)
+        if tool_def:
+            active_tools[name] = format_tool_schema(tool_def, nested=nested)
+
+    return list(active_tools.values())

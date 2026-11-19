@@ -87,8 +87,9 @@ def test_dynamic_tool_activation_after_search():
     active_tools = resolve_active_tools_for_request(raw_input, is_responses_api=True)
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in active_tools]
     
-    # Invariant tools at Token 0 preserves 100% KV cache hit rate
-    assert tool_names == ["search_tools"]
+    # After search_tools discovers exec_command, it is dynamically activated
+    assert "search_tools" in tool_names
+    assert "exec_command" in tool_names
 
     # While discovered tools are retrieved directly through execute_custom_tool with invocation syntax
     from codex.tools.discovery import execute_custom_tool
