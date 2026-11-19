@@ -27,6 +27,20 @@ from codex.tools.schemas import (
 
 DISABLED_DISCOVERY_PREFIXES: Tuple[str, ...] = ()
 
+CLIENT_NATIVE_TOOLS = {"exec_command", "apply_patch"}
+
+
+def is_internal_proxy_tool(name: str) -> bool:
+    """
+    Classify whether a tool is an internal proxy tool (search_tools, MCP tools)
+    or a client-native tool executed by Codex CLI (exec_command, apply_patch).
+    """
+    if not name:
+        return False
+    if name in CLIENT_NATIVE_TOOLS:
+        return False
+    return True
+
 NOISY_CLIENT_TOOLS = {
     "write_stdin",
     "list_mcp_resources",
@@ -126,7 +140,7 @@ class ToolRegistry:
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._callables: Dict[str, Callable[..., Any]] = {}
 
-        # 1. Register core operational tools
+        # 1. Register core operational tools (Codex self-provided native tools)
         self.register(APPLY_PATCH_TOOL)
         self.register(EXEC_COMMAND_TOOL)
 
@@ -310,22 +324,9 @@ def resolve_active_tools_for_request(
     registry: Optional[ToolRegistry] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Resolves tools with guaranteed prefix-stability for maximum KV cache preservation.
-    search_tools serves as the primary discovery gateway, and all available tools are
-    kept in a fixed, invariant order so the prompt prefix never mutates across turns.
+    Resolves tools with guaranteed prefix-stability for 100% KV cache preservation.
+    search_tools serves as the primary discovery gateway, and the top-level tool list
+    is kept strictly invariant at Token 0 so the prompt prefix never mutates across turns.
     """
-    reg = registry or GLOBAL_TOOL_REGISTRY
     nested = not is_responses_api
-    active_tools: Dict[str, Dict[str, Any]] = {
-        "search_tools": format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested),
-    }
-
-    for tool in reg.all_tools():
-        fn = tool.get("function") if isinstance(tool.get("function"), dict) else tool
-        name = fn.get("name")
-        if name and name not in active_tools:
-            if name in NOISY_CLIENT_TOOLS or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
-                continue
-            active_tools[name] = format_tool_schema(tool, nested=nested)
-
-    return list(active_tools.values())
+    return [format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested)]
