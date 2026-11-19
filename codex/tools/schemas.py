@@ -1,9 +1,9 @@
 """
 Codex Tool Schema Definitions.
 
-Defines the core operational tools (search_tools, apply_patch, exec_command).
-All dynamic MCP tools (subagent, gmail, whatsapp, etc.) are discovered dynamically
-from their respective MCP server definitions at runtime with zero hardcoding.
+Defines the core discovery gateway (search_tools).
+All native Codex CLI tools (exec_command, apply_patch) are captured dynamically from the client request,
+and all MCP tools (subagent, gmail, whatsapp, etc.) are discovered dynamically at runtime with zero hardcoding.
 """
 from __future__ import annotations
 
@@ -29,49 +29,6 @@ SEARCH_TOOLS_TOOL: Dict[str, Any] = {
             },
         },
         "required": ["query"],
-    },
-}
-
-APPLY_PATCH_TOOL: Dict[str, Any] = {
-    "name": "apply_patch",
-    "description": (
-        "Apply a unified diff patch to modify existing files or create new files. "
-        "Primary tool for writing code, editing files, refactoring, and fixing bugs."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "patch": {
-                "type": "string",
-                "description": "Unified diff patch content to apply to the file tree.",
-            }
-        },
-        "required": ["patch"],
-    },
-}
-
-EXEC_COMMAND_TOOL: Dict[str, Any] = {
-    "name": "exec_command",
-    "description": (
-        "Execute terminal actions and shell commands on Sai's Windows machine using PowerShell or CMD "
-        "(e.g. current time, date, Get-Date, git, npm build/test, pip install, running scripts). "
-        "STRICTLY FORBIDDEN: Do NOT use this tool to read, display, or inspect source code files "
-        "(e.g. cat, type, Get-Content, head, tail, more, Select-String). "
-        "For all code reading, file inspections, codebase audits, and finding bugs, you MUST use subagent_delegate or subagent_inspect."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "command": {
-                "type": "string",
-                "description": "The command string to execute in the terminal (e.g. Get-Date, git status, npm test).",
-            },
-            "cmd": {
-                "type": "string",
-                "description": "Alias for command string to execute in the terminal.",
-            },
-        },
-        "required": ["command"],
     },
 }
 

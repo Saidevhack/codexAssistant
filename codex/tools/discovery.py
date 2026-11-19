@@ -19,8 +19,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from codex.config.storage import get_appdata_dir
 from codex.tools.schemas import (
-    APPLY_PATCH_TOOL,
-    EXEC_COMMAND_TOOL,
     SEARCH_TOOLS_TOOL,
     format_tool_schema,
 )
@@ -140,14 +138,10 @@ class ToolRegistry:
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._callables: Dict[str, Callable[..., Any]] = {}
 
-        # 1. Register core operational tools (Codex self-provided native tools)
-        self.register(APPLY_PATCH_TOOL)
-        self.register(EXEC_COMMAND_TOOL)
-
-        # 2. Dynamically discover all tools from active MCP servers
+        # 1. Dynamically discover all tools from active MCP servers
         self.load_mcp_server_tools()
 
-        # 3. Auto-load custom user tools from disk if present
+        # 2. Auto-load custom user tools from disk if present
         self.load_custom_tools_from_disk()
 
     def register(self, tool_def: Dict[str, Any], callable_fn: Optional[Callable[..., Any]] = None) -> None:

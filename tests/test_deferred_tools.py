@@ -15,6 +15,20 @@ def test_initial_system_tools_is_strictly_search_tools():
 
 
 def test_dynamic_activation_of_discovered_tools():
+    # Register client tool dynamically as Codex CLI would
+    GLOBAL_TOOL_REGISTRY.register_client_tools([
+        {
+            "type": "function",
+            "name": "exec_command",
+            "description": "Runs a shell command.",
+            "parameters": {
+                "type": "object",
+                "properties": {"cmd": {"type": "string", "description": "Command string"}},
+                "required": ["cmd"]
+            }
+        }
+    ])
+
     # When search_tools output is in history, discovered tools are dynamically activated
     history_with_search = [
         {"type": "message", "role": "user", "content": "run command"},
