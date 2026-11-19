@@ -353,6 +353,21 @@ def transform_responses_stream(
                 output_list = resp_obj.get("output", []) if isinstance(resp_obj.get("output"), list) else []
                 if any(isinstance(o, dict) and o.get("type") == "function_call" for o in output_list):
                     has_function_call = True
+                else:
+                    clean_text, leaked = extract_leaked_tools("".join(accumulated_parts))
+                    if leaked:
+                        has_function_call = True
+                        accumulated_parts = [clean_text]
+                        for tool_name, args_json in leaked:
+                            c_id = f"call_{int(time.time() * 1000)}"
+                            output_list.append({
+                                "id": f"fc_{int(time.time() * 1000)}",
+                                "type": "function_call",
+                                "status": "completed",
+                                "name": tool_name,
+                                "call_id": c_id,
+                                "arguments": args_json,
+                            })
                 if not synthetic_msg_closed:
                     synthetic_msg_closed = True
                     full_text = "".join(accumulated_parts)

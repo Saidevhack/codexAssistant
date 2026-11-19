@@ -46,9 +46,11 @@ def test_codex_cli_native_execution_output_preserved():
     items = data.get("input", [])
     fco = [itm for itm in items if itm.get("type") == "function_call_output"][0]
     assert "Directory: C:\\Users\\teja9" in fco["output"]
-    # In Deferred Tools pattern, API-level tools strictly remain ['search_tools']
+    # search_tools and native exec_command are available, MCP tools remain deferred
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
-    assert tool_names == ["search_tools"]
+    assert "search_tools" in tool_names
+    assert "exec_command" in tool_names
+    assert "subagent_delegate" not in tool_names
 
 
 def test_mcp_tool_execution_routed_to_python_callable():

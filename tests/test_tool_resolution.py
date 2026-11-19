@@ -25,9 +25,10 @@ def test_unsupported_tool_resolution_preserves_native_frames():
     )
     data = json.loads(sanitized_bytes.decode("utf-8"))
     
-    # 1. Deferred Tools pattern: API-level tools strictly remain ['search_tools'] at Token 0
+    # 1. search_tools is active and MCP tools remain deferred until discovered
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
-    assert tool_names == ["search_tools"]
+    assert "search_tools" in tool_names
+    assert "subagent_delegate" not in tool_names
 
     # 2. Input must preserve function_call and function_call_output
     items = data.get("input", [])

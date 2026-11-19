@@ -2,16 +2,19 @@ import json
 from codex.tools.discovery import execute_custom_tool, resolve_active_tools_for_request, GLOBAL_TOOL_REGISTRY
 from codex.proxy.stream import extract_leaked_tools
 
-def test_initial_system_tools_is_strictly_search_tools():
-    # At Token 0 before any discovery, API-level tools MUST strictly remain [search_tools]
-    # to guarantee 100% KV cache hit rate at Token 0.
+def test_initial_system_tools_includes_native_and_defers_mcp():
+    # At Token 0, search_tools and native operational tools are available immediately,
+    # while dynamic MCP tools remain strictly deferred until discovered via search_tools.
     initial_history = [
         {"type": "message", "role": "user", "content": "run command"},
     ]
     tools = resolve_active_tools_for_request(initial_history, is_responses_api=True)
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in tools]
     
-    assert tool_names == ["search_tools"]
+    assert "search_tools" in tool_names
+    assert "exec_command" in tool_names
+    assert "subagent_delegate" not in tool_names
+    assert "web_search" not in tool_names
 
 
 def test_dynamic_activation_of_discovered_tools():
@@ -85,3 +88,14 @@ def test_extract_leaked_tools_handles_qwen_xml_format():
     args = json.loads(args_json)
     assert args["cmd"] == "Get-ChildItem"
     assert clean_text == "I will now execute the command to check the files."
+
+
+def test_search_tools_bm25_matches_time_date_to_exec_command():
+    from codex.tools.discovery import search_tools
+    res = search_tools("current time")
+    match_names = [m["name"] for m in res.get("matches", [])]
+    assert "exec_command" in match_names
+
+    res_date = search_tools("get current time date")
+    match_names_date = [m["name"] for m in res_date.get("matches", [])]
+    assert "exec_command" in match_names_date

@@ -27,6 +27,16 @@ DISABLED_DISCOVERY_PREFIXES: Tuple[str, ...] = ()
 
 CLIENT_NATIVE_TOOLS = {"exec_command", "apply_patch"}
 
+NATIVE_TOOL_SYNONYMS: Dict[str, List[str]] = {
+    "exec_command": [
+        "powershell", "terminal", "shell", "bash", "cmd", "command",
+        "date", "time", "clock", "system", "info", "git", "npm", "run", "script", "exec"
+    ],
+    "apply_patch": [
+        "edit", "patch", "diff", "write", "file", "update", "code", "replace", "modify"
+    ],
+}
+
 
 def is_internal_proxy_tool(name: str) -> bool:
     """
@@ -88,8 +98,9 @@ def _build_tool_document(tool_def: Dict[str, Any]) -> Tuple[List[str], List[str]
     params = fn.get("parameters", {})
     props = params.get("properties", {}) if isinstance(params, dict) else {}
 
-    name_tokens = _tokenize(name)
-    desc_text = f"{desc} " + " ".join(props.keys())
+    synonyms = NATIVE_TOOL_SYNONYMS.get(name, [])
+    name_tokens = _tokenize(name) + synonyms
+    desc_text = f"{desc} " + " ".join(props.keys()) + " " + " ".join(synonyms)
     desc_tokens = _tokenize(desc_text)
     return name_tokens, desc_tokens
 
@@ -348,8 +359,9 @@ def resolve_active_tools_for_request(
 ) -> List[Dict[str, Any]]:
     """
     Dynamically resolves active tools:
-    1. Keeps search_tools as the primary discovery gateway at Token 0.
-    2. Inspects conversation history (raw_input). When a search_tools output in history
+    1. Keeps search_tools as the primary discovery gateway for MCP tools.
+    2. Keeps client native tools (exec_command, apply_patch) always active if registered.
+    3. Inspects conversation history (raw_input). When a search_tools output in history
        contains discovered tools (tools_attached or matches), those schemas are
        dynamically activated and appended for subsequent turns so the model can invoke them.
     """
@@ -358,6 +370,12 @@ def resolve_active_tools_for_request(
     active_tools: Dict[str, Dict[str, Any]] = {
         "search_tools": format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested),
     }
+
+    # Core client native tools (exec_command, apply_patch) are permanently active if registered
+    for native_name in sorted(CLIENT_NATIVE_TOOLS):
+        native_tool = reg.get(native_name)
+        if native_tool:
+            active_tools[native_name] = format_tool_schema(native_tool, nested=nested)
 
     discovered_names: set[str] = set()
     if isinstance(raw_input, list):
