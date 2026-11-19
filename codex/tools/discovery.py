@@ -427,6 +427,52 @@ def resolve_active_tools_for_request(
         for item in raw_input:
             if not isinstance(item, dict):
                 continue
+
+            # Case A: Active function_call in history
+            if item.get("type") == "function_call":
+                fn_name = item.get("name")
+                if fn_name == "search_tools":
+                    raw_args = item.get("arguments")
+                    q = ""
+                    if isinstance(raw_args, str):
+                        try:
+                            q = json.loads(raw_args).get("query", "")
+                        except Exception:
+                            pass
+                    elif isinstance(raw_args, dict):
+                        q = raw_args.get("query", "")
+                    if q:
+                        s_res = search_tools(q, registry=reg)
+                        for m in s_res.get("matches", []):
+                            if isinstance(m, dict) and m.get("name"):
+                                discovered_names.add(m["name"])
+                elif fn_name and fn_name not in NOISY_CLIENT_TOOLS:
+                    discovered_names.add(fn_name)
+
+            # Case B: tool_calls on assistant messages
+            if item.get("tool_calls"):
+                for tc in item["tool_calls"]:
+                    fn_obj = tc.get("function", {}) if isinstance(tc.get("function"), dict) else tc
+                    tc_name = fn_obj.get("name")
+                    if tc_name == "search_tools":
+                        raw_args = fn_obj.get("arguments")
+                        q = ""
+                        if isinstance(raw_args, str):
+                            try:
+                                q = json.loads(raw_args).get("query", "")
+                            except Exception:
+                                pass
+                        elif isinstance(raw_args, dict):
+                            q = raw_args.get("query", "")
+                        if q:
+                            s_res = search_tools(q, registry=reg)
+                            for m in s_res.get("matches", []):
+                                if isinstance(m, dict) and m.get("name"):
+                                    discovered_names.add(m["name"])
+                    elif tc_name and tc_name not in NOISY_CLIENT_TOOLS:
+                        discovered_names.add(tc_name)
+
+            # Case C: function_call_output or tool role in history
             if item.get("type") == "function_call_output" or item.get("role") == "tool":
                 out_content = item.get("output") or item.get("content") or ""
                 if isinstance(out_content, str) and out_content.strip():

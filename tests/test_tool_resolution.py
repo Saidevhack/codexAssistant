@@ -99,3 +99,162 @@ def test_dynamic_tool_activation_after_search():
     assert "<tool_call>" in res
 
 
+def test_sanitize_upstream_request_activates_discovered_tools_when_search_intercepted():
+    """
+    Test that when Codex CLI passes error=unsupported call: search_tools,
+    sanitize_upstream_request intercepts it, executes search_tools, and dynamically
+    activates the discovered tools in req_json['tools'] for that turn.
+    """
+    req = {
+        "model": "qwen36-35b",
+        "input": [
+            {"type": "message", "role": "user", "content": "send telegram message"},
+            {"type": "function_call", "id": "fc_search", "call_id": "call_search", "name": "search_tools", "arguments": '{"query": "telegram"}'},
+            {"type": "function_call_output", "call_id": "call_search", "output": "error=unsupported call: search_tools"}
+        ]
+    }
+    sanitized_bytes = sanitize_upstream_request(
+        req_json=req,
+        path="/v1/responses",
+        think_tag="<|think_medium|>",
+        guidance="Be direct",
+        thinking_on=True,
+        effort="medium",
+        active_model="qwen36-35b",
+        remote_base="https://example.com",
+        auth_key="test-key",
+    )
+    data = json.loads(sanitized_bytes.decode("utf-8"))
+    tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
+
+    # Verify discovered tools are dynamically activated in tools array
+    assert "telegram_send_message" in tool_names
+    assert "telegram_get_status" in tool_names
+
+
+def test_sanitize_upstream_request_chat_completions_activates_discovered_tools():
+    """
+    Test that when Codex CLI passes error in chat completions (/v1/chat/completions),
+    discovered tools are dynamically activated in req_json['tools'].
+    """
+    req = {
+        "model": "qwen36-35b",
+        "messages": [
+            {"role": "user", "content": "send telegram message"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_search_1",
+                        "type": "function",
+                        "function": {"name": "search_tools", "arguments": '{"query": "telegram"}'}
+                    }
+                ]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_search_1",
+                "name": "search_tools",
+                "content": "error=unsupported call: search_tools"
+            }
+        ]
+    }
+    sanitized_bytes = sanitize_upstream_request(
+        req_json=req,
+        path="/v1/chat/completions",
+        think_tag="<|think_medium|>",
+        guidance="Be direct",
+        thinking_on=True,
+        effort="medium",
+        active_model="qwen36-35b",
+    )
+    data = json.loads(sanitized_bytes.decode("utf-8"))
+    tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
+
+    assert "telegram_send_message" in tool_names
+    assert "telegram_get_status" in tool_names
+
+
+def test_multi_turn_dynamic_mcp_execution_and_cache_no_replay():
+    """
+    Test full multi-turn cycle:
+    Turn 1: search_tools discovery activates tool in tools array.
+    Turn 2: intercepted MCP call executes and stores in cache.
+    Turn 3: replayed error in next turn uses cache without re-executing.
+    """
+    from unittest.mock import MagicMock
+    from codex.tools.discovery import GLOBAL_TOOL_REGISTRY
+    from codex.proxy.handler import INTERCEPTED_TOOL_CACHE
+
+    INTERCEPTED_TOOL_CACHE.clear()
+
+    mock_send = MagicMock(return_value={"ok": True, "message_id": 999})
+    GLOBAL_TOOL_REGISTRY.register(
+        {
+            "type": "function",
+            "name": "telegram_send_message",
+            "description": "Send a telegram message",
+            "parameters": {"type": "object", "properties": {"message": {"type": "string"}}}
+        },
+        callable_fn=mock_send
+    )
+
+    # Turn 2: LLM emitted telegram_send_message call, Codex CLI returned unsupported error
+    req_turn2 = {
+        "model": "qwen36-35b",
+        "input": [
+            {"type": "message", "role": "user", "content": "send telegram"},
+            {"type": "function_call", "name": "search_tools", "call_id": "c_search", "arguments": '{"query": "telegram"}'},
+            {"type": "function_call_output", "call_id": "c_search", "output": "error=unsupported call: search_tools"},
+            {"type": "function_call", "name": "telegram_send_message", "call_id": "c_send_1", "arguments": '{"message": "Hello Sai!"}'},
+            {"type": "function_call_output", "call_id": "c_send_1", "output": "error=unsupported call: telegram_send_message"}
+        ]
+    }
+    sanitized = sanitize_upstream_request(
+        req_json=req_turn2,
+        path="/v1/responses",
+        think_tag="<|think_medium|>",
+        guidance="Be direct",
+        thinking_on=True,
+        effort="medium",
+        active_model="qwen36-35b",
+    )
+    data = json.loads(sanitized.decode("utf-8"))
+    
+    # 1. telegram_send_message was executed once
+    assert mock_send.call_count == 1
+    # 2. Output replaced with successful JSON
+    items = data["input"]
+    send_fco = [itm for itm in items if itm.get("call_id") == "c_send_1" and itm.get("type") == "function_call_output"][0]
+    assert "999" in send_fco["output"]
+
+    # Turn 3: User says 'thanks'. Codex CLI sends full history including c_send_1 with the old unsupported error
+    req_turn3 = {
+        "model": "qwen36-35b",
+        "input": [
+            {"type": "message", "role": "user", "content": "send telegram"},
+            {"type": "function_call", "name": "search_tools", "call_id": "c_search", "arguments": '{"query": "telegram"}'},
+            {"type": "function_call_output", "call_id": "c_search", "output": "error=unsupported call: search_tools"},
+            {"type": "function_call", "name": "telegram_send_message", "call_id": "c_send_1", "arguments": '{"message": "Hello Sai!"}'},
+            {"type": "function_call_output", "call_id": "c_send_1", "output": "error=unsupported call: telegram_send_message"},
+            {"type": "message", "role": "assistant", "content": "Sent!"},
+            {"type": "message", "role": "user", "content": "thanks!"}
+        ]
+    }
+    sanitized3 = sanitize_upstream_request(
+        req_json=req_turn3,
+        path="/v1/responses",
+        think_tag="<|think_medium|>",
+        guidance="Be direct",
+        thinking_on=True,
+        effort="medium",
+        active_model="qwen36-35b",
+    )
+    # 3. Call count must STILL be 1 (NOT 2) because cache prevented duplicate execution!
+    assert mock_send.call_count == 1
+
+
+
+
+

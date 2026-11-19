@@ -38,6 +38,9 @@ from codex.proxy.thinking_state import (
 )
 from codex.proxy.stream import iter_sse_blocks, transform_responses_stream
 
+# Module-level cache for intercepted tool executions by call_id to prevent duplicate executions across turns
+INTERCEPTED_TOOL_CACHE: Dict[str, str] = {}
+
 
 def get_active_model_id() -> str:
     """Retrieve the currently active model ID from config.toml or catalog default."""
@@ -287,16 +290,11 @@ def sanitize_upstream_request(
         except ValueError:
             pass
 
-    # Model receives invariant tool schemas so the prompt prefix never mutates across turns
-    is_responses = ("responses" in path or "input" in req_json)
-    raw_history = req_json.get("input") if is_responses else req_json.get("messages")
-    req_json["tools"] = resolve_active_tools_for_request(raw_history, is_responses_api=is_responses)
-    req_json["tool_choice"] = "auto"
-    req_json.pop("parallel_tool_calls", None)
-
     # 3. Ensure single system instruction at the beginning (Strict User Overwrite)
     from codex.config.storage import load_authoritative_instructions
     user_custom_instructions = load_authoritative_instructions()
+
+    is_responses = ("responses" in path or "input" in req_json)
 
     if "responses" in path or "input" in req_json:
         sys_instructions: List[str] = [think_tag, f"[Instruction: {guidance}]"]
@@ -409,9 +407,14 @@ def sanitize_upstream_request(
 
                     if fn_name and needs_execution:
                         try:
-                            fn_args = fn_call.get("arguments", "{}") if fn_call else "{}"
-                            args_dict = json.loads(fn_args) if isinstance(fn_args, str) else (fn_args or {})
-                            res = execute_custom_tool(fn_name, args_dict)
+                            if cid and cid in INTERCEPTED_TOOL_CACHE:
+                                res = INTERCEPTED_TOOL_CACHE[cid]
+                            else:
+                                fn_args = fn_call.get("arguments", "{}") if fn_call else "{}"
+                                args_dict = json.loads(fn_args) if isinstance(fn_args, str) else (fn_args or {})
+                                res = execute_custom_tool(fn_name, args_dict)
+                                if res is not None and cid:
+                                    INTERCEPTED_TOOL_CACHE[cid] = res
                             if res is not None:
                                 item["output"] = res
                                 if item.get("role") == "tool":
@@ -537,9 +540,14 @@ def sanitize_upstream_request(
 
                 if fn_name and needs_execution:
                     try:
-                        raw_args = tc.get("function", {}).get("arguments", "{}") if tc else "{}"
-                        args_dict = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
-                        res = execute_custom_tool(fn_name, args_dict)
+                        if tc_id and tc_id in INTERCEPTED_TOOL_CACHE:
+                            res = INTERCEPTED_TOOL_CACHE[tc_id]
+                        else:
+                            raw_args = tc.get("function", {}).get("arguments", "{}") if tc else "{}"
+                            args_dict = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                            res = execute_custom_tool(fn_name, args_dict)
+                            if res is not None and tc_id:
+                                INTERCEPTED_TOOL_CACHE[tc_id] = res
                         if res is not None:
                             m["content"] = res
                     except Exception as e:
@@ -585,6 +593,14 @@ def sanitize_upstream_request(
         # Insert exactly ONE combined system message at index 0
         clean_messages.insert(0, {"role": "system", "content": "\n\n".join(s for s in sys_parts if s)})
         req_json["messages"] = clean_messages
+
+    # Dynamic Tool Discovery: Resolve active tools using the sanitized and executed history.
+    # Discovered tools from search_tools in this turn or previous turns are dynamically activated.
+    # Zero hardcoding, zero pre-loading at Token 0.
+    resolved_history = req_json.get("input") if is_responses else req_json.get("messages")
+    req_json["tools"] = resolve_active_tools_for_request(resolved_history, is_responses_api=is_responses)
+    req_json["tool_choice"] = "auto"
+    req_json.pop("parallel_tool_calls", None)
 
     # Ensure correct active model is forwarded
     req_json["model"] = active_model
