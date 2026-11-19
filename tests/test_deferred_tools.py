@@ -102,12 +102,12 @@ def test_extract_leaked_tools_handles_qwen_xml_format():
     assert clean_text == "I will now execute the command to check the files."
 
 
-def test_search_tools_bm25_matches_time_date_to_exec_command():
+def test_search_tools_bm25_matches_registered_tools():
     from codex.tools.discovery import search_tools
-    res = search_tools("current time")
+    res = search_tools("shell command")
     match_names = [m["name"] for m in res.get("matches", [])]
     assert "exec_command" in match_names
 
-    res_date = search_tools("get current time date")
-    match_names_date = [m["name"] for m in res_date.get("matches", [])]
-    assert "exec_command" in match_names_date
+    res_mcp = search_tools("whatsapp status")
+    match_mcp = [m["name"] for m in res_mcp.get("matches", [])]
+    assert "whatsapp_get_status" in match_mcp

@@ -25,29 +25,23 @@ from codex.tools.schemas import (
 
 DISABLED_DISCOVERY_PREFIXES: Tuple[str, ...] = ()
 
-CLIENT_NATIVE_TOOLS = {"exec_command", "apply_patch"}
 
-NATIVE_TOOL_SYNONYMS: Dict[str, List[str]] = {
-    "exec_command": [
-        "powershell", "terminal", "shell", "bash", "cmd", "command",
-        "date", "time", "clock", "system", "info", "git", "npm", "run", "script", "exec"
-    ],
-    "apply_patch": [
-        "edit", "patch", "diff", "write", "file", "update", "code", "replace", "modify"
-    ],
-}
-
-
-def is_internal_proxy_tool(name: str) -> bool:
+def is_internal_proxy_tool(name: str, registry: Optional[ToolRegistry] = None) -> bool:
     """
     Classify whether a tool is an internal proxy tool (search_tools, MCP tools)
-    or a client-native tool executed by Codex CLI (exec_command, apply_patch).
+    or a client-native tool executed by Codex CLI.
+    Zero hardcoded tool names.
     """
     if not name:
         return False
-    if name in CLIENT_NATIVE_TOOLS:
+    if name == "search_tools":
+        return True
+    reg = registry or GLOBAL_TOOL_REGISTRY
+    if reg.is_client_tool(name):
         return False
-    return True
+    if reg.get_callable(name):
+        return True
+    return False
 
 NOISY_CLIENT_TOOLS = {
     "write_stdin",
@@ -91,16 +85,26 @@ def _tokenize(text: str) -> List[str]:
 
 
 def _build_tool_document(tool_def: Dict[str, Any]) -> Tuple[List[str], List[str]]:
-    """Build searchable name and description token lists from a tool schema."""
+    """Build searchable name and description token lists dynamically from a tool schema."""
     fn = tool_def.get("function") if isinstance(tool_def.get("function"), dict) else tool_def
     name = fn.get("name", "")
     desc = fn.get("description", "")
     params = fn.get("parameters", {})
     props = params.get("properties", {}) if isinstance(params, dict) else {}
 
-    synonyms = NATIVE_TOOL_SYNONYMS.get(name, [])
-    name_tokens = _tokenize(name) + synonyms
-    desc_text = f"{desc} " + " ".join(props.keys()) + " " + " ".join(synonyms)
+    name_tokens = _tokenize(name)
+    prop_parts: List[str] = []
+    for prop_name, prop_spec in props.items():
+        prop_parts.append(prop_name)
+        if isinstance(prop_spec, dict):
+            p_desc = prop_spec.get("description")
+            if p_desc and isinstance(p_desc, str):
+                prop_parts.append(p_desc)
+            p_title = prop_spec.get("title")
+            if p_title and isinstance(p_title, str):
+                prop_parts.append(p_title)
+
+    desc_text = f"{desc} " + " ".join(prop_parts)
     desc_tokens = _tokenize(desc_text)
     return name_tokens, desc_tokens
 
@@ -148,6 +152,7 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._callables: Dict[str, Callable[..., Any]] = {}
+        self._client_tools: set[str] = set()
 
         # 1. Dynamically discover all tools from active MCP servers
         self.load_mcp_server_tools()
@@ -177,6 +182,15 @@ class ToolRegistry:
                 if name in NOISY_CLIENT_TOOLS or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
                     continue
                 self.register(tool)
+                self._client_tools.add(name)
+
+    def is_client_tool(self, name: str) -> bool:
+        """Dynamically check if a tool was provided natively by Codex CLI."""
+        return name in self._client_tools
+
+    def get_client_tools(self) -> List[Dict[str, Any]]:
+        """Return all tool schemas provided dynamically by Codex CLI."""
+        return [self._tools[n] for n in sorted(self._client_tools) if n in self._tools]
 
     def load_mcp_server_tools(self) -> None:
         """
@@ -371,11 +385,12 @@ def resolve_active_tools_for_request(
         "search_tools": format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested),
     }
 
-    # Core client native tools (exec_command, apply_patch) are permanently active if registered
-    for native_name in sorted(CLIENT_NATIVE_TOOLS):
-        native_tool = reg.get(native_name)
-        if native_tool:
-            active_tools[native_name] = format_tool_schema(native_tool, nested=nested)
+    # Dynamically include whatever tools Codex CLI natively registered
+    for client_tool in reg.get_client_tools():
+        fn = client_tool.get("function") if isinstance(client_tool.get("function"), dict) else client_tool
+        c_name = fn.get("name")
+        if c_name and c_name not in active_tools and c_name not in NOISY_CLIENT_TOOLS:
+            active_tools[c_name] = format_tool_schema(client_tool, nested=nested)
 
     discovered_names: set[str] = set()
     if isinstance(raw_input, list):

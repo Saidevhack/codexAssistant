@@ -3,6 +3,10 @@ from codex.tools.discovery import GLOBAL_TOOL_REGISTRY, execute_custom_tool, is_
 from codex.proxy.stream import extract_leaked_tools
 
 def test_is_internal_proxy_tool_classification():
+    GLOBAL_TOOL_REGISTRY.register_client_tools([
+        {"type": "function", "name": "exec_command", "description": "Runs a command."},
+        {"type": "function", "name": "apply_patch", "description": "Applies a patch."}
+    ])
     assert is_internal_proxy_tool("search_tools") is True
     assert is_internal_proxy_tool("exec_command") is False
     assert is_internal_proxy_tool("apply_patch") is False
