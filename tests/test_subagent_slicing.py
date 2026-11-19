@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest.mock import patch
 import pytest
-from codex.mcp.servers.subagent import subagent_delegate
+from codex.mcp.servers.subagent import subagent_delegate, subagent_consult_skill, subagent_read_skill
 
 def test_subagent_delegate_line_range(tmp_path, monkeypatch):
     test_file = tmp_path / "big_test.py"
@@ -39,3 +39,41 @@ def test_subagent_delegate_line_range(tmp_path, monkeypatch):
         assert "lines 1-500 of 1000 (Auto-capped; inspect next chunk via line_range='501-1000')" in captured_prompt
         assert "print('line 500')" in captured_prompt
         assert "print('line 501')" not in captured_prompt
+
+
+def test_subagent_consult_skill_extracts_docs_and_calls_gpu(tmp_path, monkeypatch):
+    # Setup mock skill directory
+    skill_dir = tmp_path / "skills" / "mock-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Mock Skill\nUse `npx run-mock-tool --input file.pdf` to convert.", encoding="utf-8")
+
+    monkeypatch.setattr("codex.mcp.servers.subagent.get_active_workspace", lambda: tmp_path)
+    monkeypatch.setattr("codex.mcp.servers.subagent.resolve_skill_or_plugin_path", lambda name: skill_dir)
+
+    captured_prompt = None
+    captured_sys = None
+    def fake_call_remote_gpu_slot(**kwargs):
+        nonlocal captured_prompt, captured_sys
+        captured_prompt = kwargs.get("prompt", "")
+        captured_sys = kwargs.get("system_prompt", "")
+        return True, "1. Executive Summary: Run `npx run-mock-tool`\n2. Direct Command: `npx run-mock-tool --input test.pdf`"
+
+    with patch("codex.mcp.servers.subagent.call_remote_gpu_slot", side_effect=fake_call_remote_gpu_slot):
+        res = subagent_consult_skill(
+            skill_or_plugin="mock-skill",
+            goal="Convert test.pdf into markdown",
+            target_inputs="test.pdf",
+        )
+        assert "Skill & Plugin Sub-Agent Result: `mock-skill`" in res
+        assert "npx run-mock-tool" in res
+        assert "Convert test.pdf into markdown" in captured_prompt
+        assert "Use `npx run-mock-tool --input file.pdf`" in captured_prompt
+        assert "expert autonomous tool, skill, and plugin research sub-agent" in captured_sys
+
+        # Test alias subagent_read_skill
+        res_alias = subagent_read_skill(
+            skill_or_plugin="mock-skill",
+            goal="Convert test.pdf into markdown",
+        )
+        assert "Skill & Plugin Sub-Agent Result: `mock-skill`" in res_alias
+
