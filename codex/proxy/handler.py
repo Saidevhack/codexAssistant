@@ -263,6 +263,23 @@ def sanitize_upstream_request(
     # Pin fixed slot to prevent LRU slot eviction and guarantee prompt cache affinity
     req_json["id_slot"] = 0
 
+    # Inject dynamic environment token budgets & sampling settings
+    env_max_tokens = os.environ.get("MAX_TOKENS")
+    if env_max_tokens:
+        try:
+            mt = int(env_max_tokens)
+            req_json["max_tokens"] = mt
+            req_json["max_output_tokens"] = mt
+        except ValueError:
+            pass
+
+    env_temp = os.environ.get("MODEL_TEMPERATURE")
+    if env_temp:
+        try:
+            req_json["temperature"] = float(env_temp)
+        except ValueError:
+            pass
+
     # Model receives invariant tool schemas so the prompt prefix never mutates across turns
     is_responses = ("responses" in path or "input" in req_json)
     raw_history = req_json.get("input") if is_responses else req_json.get("messages")
