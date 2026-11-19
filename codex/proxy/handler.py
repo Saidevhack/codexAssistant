@@ -319,10 +319,12 @@ def sanitize_upstream_request(
             if clean_str and not is_injected_instruction_message(clean_str):
                 clean_input = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": clean_str}]}]
         elif isinstance(raw_inp, list):
-            # Index function calls by call_id / id so we can intercept and resolve outputs
+            # Index function calls and tool calls so we can intercept and resolve outputs
             fn_calls_map: Dict[str, Dict[str, Any]] = {}
             for itm in raw_inp:
-                if isinstance(itm, dict) and itm.get("type") == "function_call":
+                if not isinstance(itm, dict):
+                    continue
+                if itm.get("type") == "function_call":
                     c_id = itm.get("call_id")
                     i_id = itm.get("id")
                     if c_id:
@@ -333,6 +335,15 @@ def sanitize_upstream_request(
                         fn_calls_map[i_id] = itm
                         if i_id.startswith("fc_"):
                             fn_calls_map[i_id[3:]] = itm
+                if itm.get("tool_calls"):
+                    for tc in itm["tool_calls"]:
+                        fn_obj = tc.get("function", {}) if isinstance(tc.get("function"), dict) else tc
+                        tc_id = tc.get("id") or tc.get("call_id")
+                        if tc_id:
+                            c_item = {"name": fn_obj.get("name"), "arguments": fn_obj.get("arguments"), "call_id": tc_id}
+                            fn_calls_map[tc_id] = c_item
+                            if tc_id.startswith("call_"):
+                                fn_calls_map[tc_id[5:]] = c_item
 
             for item in raw_inp:
                 if not isinstance(item, dict):
@@ -360,27 +371,27 @@ def sanitize_upstream_request(
                     clean_input.append(item)
                     continue
 
-                # Intercept and execute function_call_output for search_tools and custom MCP tools
-                if item.get("type") == "function_call_output":
-                    cid = str(item.get("call_id") or item.get("id") or "")
+                # Intercept and execute function_call_output / tool role for search_tools and MCP tools
+                if item.get("type") == "function_call_output" or item.get("role") == "tool":
+                    cid = str(item.get("call_id") or item.get("tool_call_id") or item.get("id") or "")
                     fn_call = fn_calls_map.get(cid)
                     if not fn_call and cid.startswith("call_"):
                         fn_call = fn_calls_map.get(cid[5:])
                     if not fn_call and cid.startswith("fco_"):
                         fn_call = fn_calls_map.get(cid[4:])
 
-                    current_out = str(item.get("output", ""))
-                    fn_name = fn_call.get("name", "") if fn_call else ""
+                    current_out = str(item.get("output") or item.get("content") or "")
+                    fn_name = fn_call.get("name", "") if fn_call else item.get("name", "")
 
-                    # Fallback: Extract tool name directly from "unsupported call: <tool_name>"
-                    if not fn_name and "unsupported call" in current_out.lower():
-                        m_tool = re.search(r"unsupported call:\s*([a-zA-Z0-9_\-]+)", current_out, re.IGNORECASE)
+                    # Fallback: Extract tool name directly from error messages
+                    if not fn_name:
+                        m_tool = re.search(r"(?:unsupported call|unknown tool|unsupported tool|error=unsupported call):\s*([a-zA-Z0-9_\-]+)", current_out, re.IGNORECASE)
                         if m_tool:
                             fn_name = m_tool.group(1).strip()
 
-                    is_unsupported = "unsupported call" in current_out.lower()
+                    is_unsupported = any(p in current_out.lower() for p in ("unsupported", "unknown tool", "tool not found", "error=", "not supported"))
                     is_empty = not current_out.strip()
-                    needs_execution = is_unsupported or (is_empty and (fn_name == "search_tools" or GLOBAL_TOOL_REGISTRY.get_callable(fn_name)))
+                    needs_execution = is_unsupported or (is_empty and (fn_name == "search_tools" or GLOBAL_TOOL_REGISTRY.get_callable(fn_name) is not None))
 
                     if fn_name and needs_execution:
                         try:
@@ -389,8 +400,13 @@ def sanitize_upstream_request(
                             res = execute_custom_tool(fn_name, args_dict)
                             if res is not None:
                                 item["output"] = res
+                                if item.get("role") == "tool":
+                                    item["content"] = res
                         except Exception as e:
-                            item["output"] = f"Error executing {fn_name}: {e}"
+                            err_msg = f"Error executing {fn_name}: {e}"
+                            item["output"] = err_msg
+                            if item.get("role") == "tool":
+                                item["content"] = err_msg
                     clean_input.append(item)
                     continue
 
@@ -493,14 +509,14 @@ def sanitize_upstream_request(
                 fn_name = tc.get("function", {}).get("name") if tc else m.get("name")
                 current_content = str(m.get("content", ""))
 
-                if not fn_name and "unsupported call" in current_content.lower():
-                    m_tool = re.search(r"unsupported call:\s*([a-zA-Z0-9_\-]+)", current_content, re.IGNORECASE)
+                if not fn_name:
+                    m_tool = re.search(r"(?:unsupported call|unknown tool|unsupported tool|error=unsupported call):\s*([a-zA-Z0-9_\-]+)", current_content, re.IGNORECASE)
                     if m_tool:
                         fn_name = m_tool.group(1).strip()
 
-                is_unsupported = "unsupported call" in current_content.lower()
+                is_unsupported = any(p in current_content.lower() for p in ("unsupported", "unknown tool", "tool not found", "error=", "not supported"))
                 is_empty = not current_content.strip()
-                needs_execution = is_unsupported or (is_empty and (fn_name == "search_tools" or GLOBAL_TOOL_REGISTRY.get_callable(fn_name)))
+                needs_execution = is_unsupported or (is_empty and (fn_name == "search_tools" or GLOBAL_TOOL_REGISTRY.get_callable(fn_name) is not None))
 
                 if fn_name and needs_execution:
                     try:

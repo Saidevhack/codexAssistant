@@ -358,7 +358,32 @@ def execute_custom_tool(name: str, args_dict: Dict[str, Any]) -> Optional[str]:
     fn = GLOBAL_TOOL_REGISTRY.get_callable(name)
     if fn:
         try:
-            res = fn(**args_dict)
+            import inspect
+            sig = inspect.signature(fn)
+            bound_args = {}
+            has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+            if has_var_keyword:
+                bound_args = dict(args_dict)
+            else:
+                for param_name, param in sig.parameters.items():
+                    if param_name in args_dict:
+                        val = args_dict[param_name]
+                        if param.annotation == int and isinstance(val, str) and val.isdigit():
+                            val = int(val)
+                        elif param.annotation == bool and isinstance(val, str):
+                            val = val.lower() in ("true", "1", "yes")
+                        elif param.annotation == float and isinstance(val, str):
+                            try:
+                                val = float(val)
+                            except ValueError:
+                                pass
+                        bound_args[param_name] = val
+
+            call_kwargs = bound_args if bound_args else args_dict
+            res = fn(**call_kwargs)
+            if isinstance(res, (dict, list)):
+                return json.dumps(res, indent=2, ensure_ascii=False)
             return str(res)
         except Exception as e:
             return f"Error executing {name}: {str(e)}"

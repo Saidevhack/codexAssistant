@@ -85,3 +85,57 @@ def test_mcp_tool_execution_routed_to_python_callable():
     fco = [itm for itm in items if itm.get("type") == "function_call_output"][0]
     assert "error=unsupported call" not in fco["output"]
     assert "codexAssistant" in fco["output"]
+
+
+def test_dynamic_mcp_execution_with_type_coercion_and_arbitrary_error():
+    # Register a dynamic custom tool with typed arguments
+    def custom_mcp_calculator(a: int, b: int, operation: str = "add"):
+        if operation == "add":
+            return {"result": a + b}
+        return {"result": a * b}
+
+    GLOBAL_TOOL_REGISTRY.register({
+        "name": "custom_calc",
+        "description": "Calculates math.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "a": {"type": "integer"},
+                "b": {"type": "integer"},
+                "operation": {"type": "string"}
+            }
+        }
+    }, callable_fn=custom_mcp_calculator)
+
+    req = {
+        "model": "qwen36-35b",
+        "input": [
+            {"type": "message", "role": "user", "content": "calc 5 + 10"},
+            {"type": "function_call", "id": "fc_calc_1", "call_id": "call_calc_1", "name": "custom_calc", "arguments": '{"a": "5", "b": "10", "operation": "add", "extra_bogus_field": "ignore"}'},
+            {
+                "type": "function_call_output",
+                "call_id": "call_calc_1",
+                "output": "error: tool not found: custom_calc"
+            }
+        ]
+    }
+
+    sanitized_bytes = sanitize_upstream_request(
+        req_json=req,
+        path="/v1/responses",
+        think_tag="<|think_medium|>",
+        guidance="Be direct",
+        thinking_on=True,
+        effort="medium",
+        active_model="qwen36-35b",
+        remote_base="https://example.com",
+        auth_key="test-key",
+    )
+    data = json.loads(sanitized_bytes.decode("utf-8"))
+
+    items = data.get("input", [])
+    fco = [itm for itm in items if itm.get("type") == "function_call_output"][0]
+    # Replaced error with real calculation result
+    assert "tool not found" not in fco["output"]
+    parsed_out = json.loads(fco["output"])
+    assert parsed_out["result"] == 15
