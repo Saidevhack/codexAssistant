@@ -294,16 +294,45 @@ def execute_custom_tool(name: str, args_dict: Dict[str, Any]) -> Optional[str]:
         search_res = search_tools(query, page=page)
         matches = search_res.get("matches", [])
         names_list = [m.get("name") for m in matches if m.get("name")]
+
+        formatted_matches = []
+        for m in matches:
+            m_name = m.get("name", "")
+            m_desc = m.get("description", "")
+            m_params = m.get("parameters", {}) if isinstance(m.get("parameters"), dict) else {}
+            props = m_params.get("properties", {}) if isinstance(m_params, dict) else {}
+
+            param_lines = []
+            for prop_name, prop_def in props.items():
+                param_lines.append(f"<parameter={prop_name}>\n<{prop_name}_value>\n</parameter>")
+            params_str = "\n".join(param_lines)
+            tmpl = (
+                f"<tool_call>\n<function={m_name}>\n{params_str}\n</function>\n</tool_call>"
+                if params_str
+                else f"<tool_call>\n<function={m_name}>\n</function>\n</tool_call>"
+            )
+
+            formatted_matches.append({
+                "name": m_name,
+                "description": m_desc,
+                "parameters": m_params,
+                "invocation_template": tmpl,
+            })
+
+        directive = (
+            f"Discovered tools: {', '.join(names_list)}. "
+            "These capabilities are NOW ATTACHED and active. "
+            "Do NOT call search_tools again. "
+            "Proceed directly to invoke the capability using the exact <tool_call> format."
+        )
+
         return json.dumps({
             "query": query,
             "total_matches": search_res.get("total_matches", len(matches)),
-            "summary": f"Discovered capabilities: {', '.join(names_list)}. All tools are active and ready to call directly.",
-            "matches": [
-                {"name": m.get("name"), "description": m.get("description"), "parameters": m.get("parameters", {})}
-                for m in matches
-            ],
+            "tools_attached": names_list,
+            "directive": directive,
+            "matches": formatted_matches,
             "status": "activated",
-            "instruction": f"Discovered tools: {', '.join(names_list)}. Proceed directly to call the required capability."
         })
 
     # Look up callable directly from dynamic registry
