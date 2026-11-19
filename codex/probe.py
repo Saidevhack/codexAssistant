@@ -106,6 +106,8 @@ def sync_config_with_live_model(model_id: str, context_size: int, reasoning_effo
             elif line.strip().startswith("model_auto_compact_token_limit ="):
                 updated_lines.append(f'model_auto_compact_token_limit = {compact_limit}')
                 compact_updated = True
+            elif line.strip().startswith("tool_output_token_limit ="):
+                updated_lines.append("tool_output_token_limit = 4000")
             else:
                 updated_lines.append(line)
 
@@ -147,26 +149,35 @@ def run_launch_probe() -> None:
         profile = ModelCatalog.get_by_id(model_id)
         display_name = profile.display_name if profile else model_id
         has_vision = profile.has_vision if profile else ("vl" in model_id.lower() or "vision" in model_id.lower())
+        slots = getattr(profile, "parallel_slots", 1) if profile else 1
+
+        # In multi-slot setups, each slot receives an equal slice of total context.
+        # Codex CLI operates in Slot 0, so its context window & auto-compact limit
+        # must match its actual per-slot boundary to prevent slot overflow.
+        slot_ctx = ctx // slots if slots > 1 else ctx
 
         from codex.proxy.thinking_state import get_thinking_enabled, get_reasoning_effort
         think_on = get_thinking_enabled()
         effort = get_reasoning_effort() if think_on else "none"
         think_status_str = f"ON ({effort.upper()} effort)" if think_on else "OFF (THINK STOP active)"
 
-        # Auto-align the local Codex profile including reasoning effort
-        sync_config_with_live_model(model_id, ctx, reasoning_effort=effort)
+        # Auto-align the local Codex profile with per-slot context window
+        sync_config_with_live_model(model_id, slot_ctx, reasoning_effort=effort)
 
-        # Sync modular MCP servers (subagent, etc.) into config.toml
-        try:
-            from codex.mcp.registry import get_registry
-            get_registry().sync_to_config_toml()
-        except Exception:
-            pass
+        # Sync modular MCP servers (subagent, etc.) into config.toml (Disabled: focusing exclusively on Codex native tools)
+        # try:
+        #     from codex.mcp.registry import get_registry
+        #     get_registry().sync_to_config_toml()
+        # except Exception:
+        #     pass
 
         print(f"  • Endpoint Status  : [ONLINE] ({lat} ms round-trip)")
         print(f"  • Remote Tunnel    : {url}")
         print(f"  • Active Model     : {display_name}")
-        print(f"  • Live Context     : {ctx:,} tokens (Auto-compact at ~{int(ctx*0.88):,})")
+        if slots > 1:
+            print(f"  • Live Context     : {slot_ctx:,} tokens/slot (Total {ctx:,} across {slots} slots | Auto-compact at ~{int(slot_ctx*0.88):,})")
+        else:
+            print(f"  • Live Context     : {ctx:,} tokens (Auto-compact at ~{int(ctx*0.88):,})")
         print(f"  • Multimodal Vision: {'Yes (Enabled)' if has_vision else 'No'}")
         print(f"  • Thinking Control : {think_status_str} (Use: think on|off|stop|low|high)")
         print(f"  • Codex Profile    : Synced with active model in %APPDATA%\\Assistant")

@@ -9,7 +9,7 @@ model_provider = "assistant-gpu-proxy"
 model_reasoning_effort = "low"
 model_context_window = 115200
 model_auto_compact_token_limit = 101376
-tool_output_token_limit = 12000
+tool_output_token_limit = 4000
 
 [model_providers.assistant-gpu-proxy]
 name = "CodexAssistant Dual-T4 GPU Proxy"
