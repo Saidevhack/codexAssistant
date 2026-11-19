@@ -3,8 +3,20 @@ from codex.tools.discovery import execute_custom_tool, resolve_active_tools_for_
 from codex.proxy.stream import extract_leaked_tools
 
 def test_initial_system_tools_includes_native_and_defers_mcp():
-    # At Token 0, search_tools and native operational tools are available immediately,
+    # When client tools are registered, native operational tools and search_tools are available immediately at Token 0,
     # while dynamic MCP tools remain strictly deferred until discovered via search_tools.
+    GLOBAL_TOOL_REGISTRY.register_client_tools([
+        {
+            "type": "function",
+            "name": "exec_command",
+            "description": "Runs a shell command.",
+            "parameters": {
+                "type": "object",
+                "properties": {"cmd": {"type": "string", "description": "Command string"}},
+                "required": ["cmd"]
+            }
+        }
+    ])
     initial_history = [
         {"type": "message", "role": "user", "content": "run command"},
     ]
