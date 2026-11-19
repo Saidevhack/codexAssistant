@@ -50,7 +50,7 @@ def test_codex_cli_native_execution_output_preserved():
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
     assert "search_tools" in tool_names
     assert "exec_command" in tool_names
-    assert "subagent_delegate" not in tool_names
+    assert "subagent_delegate" in tool_names
 
 
 def test_mcp_tool_execution_routed_to_python_callable():

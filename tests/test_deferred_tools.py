@@ -25,8 +25,9 @@ def test_initial_system_tools_includes_native_and_defers_mcp():
     
     assert "search_tools" in tool_names
     assert "exec_command" in tool_names
-    assert "subagent_delegate" not in tool_names
-    assert "web_search" not in tool_names
+    assert "subagent_delegate" in tool_names
+    assert "web_search" in tool_names
+    assert "telegram_send_message" in tool_names
 
 
 def test_dynamic_activation_of_discovered_tools():
@@ -76,7 +77,10 @@ def test_kv_cache_prefix_preservation_across_discovery():
     
     # Top-level tools array remains 100% identical across turns: KV cache prefix is invariant
     assert t1 == t2
-    assert t1_names == t2_names == ["search_tools", "exec_command"]
+    assert t1_names == t2_names
+    assert "search_tools" in t1_names
+    assert "exec_command" in t1_names
+    assert "telegram_send_message" in t1_names
 
 
 def test_search_tools_returns_exact_invocation_syntax():

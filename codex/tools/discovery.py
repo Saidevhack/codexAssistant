@@ -402,10 +402,10 @@ def resolve_active_tools_for_request(
     Dynamically resolves active tools:
     1. Keeps search_tools as the primary discovery gateway for MCP tools.
     2. Keeps client native tools (exec_command, apply_patch) invariant if registered.
-    3. Guarantees 100% KV cache preservation: Top-level API tools array is permanently
-       invariant across turns. Discovered MCP capabilities are attached dynamically
-       at the turn level in function_call_output at the tail of history, NEVER mutating
-       the top-level prefix.
+    3. Exposes all registered modular MCP tools (telegram, whatsapp, gmail, web, subagent)
+       from Token 0 so the model can invoke them natively without falling back to exec_command.
+    4. Guarantees 100% KV cache preservation: Top-level API tools array is permanently
+       invariant across all turns, completely preventing Jinja system prompt invalidation.
     """
     reg = registry or GLOBAL_TOOL_REGISTRY
     nested = not is_responses_api
@@ -413,11 +413,18 @@ def resolve_active_tools_for_request(
         "search_tools": format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested),
     }
 
-    # Dynamically include whatever tools Codex CLI natively registered (invariant across turns)
+    # 1. Dynamically include native tools provided by Codex CLI
     for client_tool in reg.get_client_tools():
         fn = client_tool.get("function") if isinstance(client_tool.get("function"), dict) else client_tool
         c_name = fn.get("name")
         if c_name and c_name not in active_tools and c_name not in NOISY_CLIENT_TOOLS:
             active_tools[c_name] = format_tool_schema(client_tool, nested=nested)
+
+    # 2. Dynamically include all enabled modular MCP tools (invariant from Token 0)
+    for tool_schema in reg.all_tools():
+        fn = tool_schema.get("function") if isinstance(tool_schema.get("function"), dict) else tool_schema
+        t_name = fn.get("name")
+        if t_name and t_name not in active_tools and t_name not in NOISY_CLIENT_TOOLS:
+            active_tools[t_name] = format_tool_schema(tool_schema, nested=nested)
 
     return list(active_tools.values())

@@ -25,10 +25,10 @@ def test_unsupported_tool_resolution_preserves_native_frames():
     )
     data = json.loads(sanitized_bytes.decode("utf-8"))
     
-    # 1. search_tools is active and MCP tools remain deferred until discovered
+    # 1. search_tools and registered MCP tools are active from Token 0
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
     assert "search_tools" in tool_names
-    assert "subagent_delegate" not in tool_names
+    assert "subagent_delegate" in tool_names
 
     # 2. Input must preserve function_call and function_call_output
     items = data.get("input", [])
