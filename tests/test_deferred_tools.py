@@ -25,9 +25,9 @@ def test_initial_system_tools_includes_native_and_defers_mcp():
     
     assert "search_tools" in tool_names
     assert "exec_command" in tool_names
-    assert "subagent_delegate" in tool_names
-    assert "web_search" in tool_names
-    assert "telegram_send_message" in tool_names
+    assert "subagent_delegate" not in tool_names
+    assert "web_search" not in tool_names
+    assert "telegram_send_message" not in tool_names
 
 
 def test_dynamic_activation_of_discovered_tools():
@@ -47,40 +47,38 @@ def test_dynamic_activation_of_discovered_tools():
 
     # When search_tools output is in history, discovered tools are dynamically activated
     history_with_search = [
-        {"type": "message", "role": "user", "content": "run command"},
-        {"type": "function_call", "name": "search_tools", "call_id": "c1", "arguments": '{"query": "exec"}'},
-        {"type": "function_call_output", "call_id": "c1", "output": '{"status": "activated", "tools_attached": ["exec_command"]}'}
+        {"type": "message", "role": "user", "content": "send message"},
+        {"type": "function_call", "name": "search_tools", "call_id": "c1", "arguments": '{"query": "telegram"}'},
+        {"type": "function_call_output", "call_id": "c1", "output": '{"status": "activated", "tools_attached": ["telegram_send_message"]}'}
     ]
     tools = resolve_active_tools_for_request(history_with_search, is_responses_api=True)
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in tools]
     
     assert "search_tools" in tool_names
     assert "exec_command" in tool_names
+    assert "telegram_send_message" in tool_names
 
 
-def test_kv_cache_prefix_preservation_across_discovery():
+def test_kv_cache_prefix_preservation_without_new_tools():
     GLOBAL_TOOL_REGISTRY.register_client_tools([
         {"type": "function", "name": "exec_command", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}}
     ])
     # Turn 1
-    t1 = resolve_active_tools_for_request([{"type": "message", "role": "user", "content": "search tools"}])
+    t1 = resolve_active_tools_for_request([{"type": "message", "role": "user", "content": "hello"}])
     t1_names = [t.get("name") or t.get("function", {}).get("name") for t in t1]
     
-    # Turn 2: search_tools returned subagent_inspect and web_search in history
-    history_after_search = [
-        {"type": "message", "role": "user", "content": "search tools"},
-        {"type": "function_call", "name": "search_tools", "call_id": "c1", "arguments": '{"query": "inspect"}'},
-        {"type": "function_call_output", "call_id": "c1", "output": '{"tools_attached": ["subagent_inspect", "web_search"], "status": "activated"}'}
+    # Turn 2: regular conversation turn without search
+    history_normal = [
+        {"type": "message", "role": "user", "content": "hello"},
+        {"type": "message", "role": "assistant", "content": "Hi Sai!"},
+        {"type": "message", "role": "user", "content": "how are you?"},
     ]
-    t2 = resolve_active_tools_for_request(history_after_search)
+    t2 = resolve_active_tools_for_request(history_normal)
     t2_names = [t.get("name") or t.get("function", {}).get("name") for t in t2]
     
     # Top-level tools array remains 100% identical across turns: KV cache prefix is invariant
     assert t1 == t2
-    assert t1_names == t2_names
-    assert "search_tools" in t1_names
-    assert "exec_command" in t1_names
-    assert "telegram_send_message" in t1_names
+    assert t1_names == t2_names == ["search_tools", "exec_command"]
 
 
 def test_search_tools_returns_exact_invocation_syntax():
