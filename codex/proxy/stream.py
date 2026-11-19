@@ -11,6 +11,51 @@ import time
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 
+def extract_leaked_tools(text: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """
+    Extracts embedded tool calls (<tool_call>...</tool_call>) from raw model text output,
+    supporting both Qwen XML format (<function=name><parameter=key>val</parameter></function>)
+    and standard JSON format ({"name": ..., "arguments": ...}).
+    Returns: (clean_text, [(tool_name, args_json_string), ...])
+    """
+    if not text or not isinstance(text, str):
+        return text or "", []
+
+    extracted_tools: List[Tuple[str, str]] = []
+
+    # 1. Regex to match <tool_call> ... </tool_call>
+    tool_call_pattern = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
+
+    for match in tool_call_pattern.finditer(text):
+        inner = match.group(1).strip()
+        # Case A: XML format (<function=name>...)
+        fn_match = re.search(r"<function=([a-zA-Z0-9_\-]+)>\s*(.*?)\s*</function>", inner, re.DOTALL | re.IGNORECASE)
+        if fn_match:
+            fn_name = fn_match.group(1).strip()
+            params_body = fn_match.group(2)
+            param_dict = {}
+            for p_match in re.finditer(r"<parameter=([a-zA-Z0-9_\-]+)>\s*(.*?)\s*</parameter>", params_body, re.DOTALL | re.IGNORECASE):
+                p_key = p_match.group(1).strip()
+                p_val = p_match.group(2).strip()
+                param_dict[p_key] = p_val
+            extracted_tools.append((fn_name, json.dumps(param_dict, ensure_ascii=False)))
+            continue
+
+        # Case B: JSON format inside <tool_call>
+        try:
+            parsed = json.loads(inner)
+            if isinstance(parsed, dict) and "name" in parsed:
+                fn_name = parsed["name"]
+                fn_args = parsed.get("arguments", {})
+                args_str = json.dumps(fn_args, ensure_ascii=False) if isinstance(fn_args, dict) else str(fn_args)
+                extracted_tools.append((fn_name, args_str))
+        except Exception:
+            pass
+
+    clean_text = tool_call_pattern.sub("", text).strip()
+    return clean_text, extracted_tools
+
+
 def _build_synthetic_msg_done_frames(
     msg_id: str,
     full_text: str,
