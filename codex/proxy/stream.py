@@ -56,6 +56,27 @@ def extract_leaked_tools(text: str) -> Tuple[str, List[Tuple[str, str]]]:
     return clean_text, extracted_tools
 
 
+def sanitize_json_arguments(raw_args: Any) -> str:
+    """
+    Deduplicate and sanitize JSON arguments to ensure Rust serde_json in Codex CLI
+    never crashes on duplicate keys emitted by upstream LLMs (e.g. duplicate workdir).
+    """
+    if not isinstance(raw_args, str):
+        if isinstance(raw_args, dict):
+            return json.dumps(raw_args, ensure_ascii=False)
+        return "{}"
+    trimmed = raw_args.strip()
+    if not trimmed:
+        return "{}"
+    try:
+        parsed = json.loads(trimmed)
+        if isinstance(parsed, dict):
+            return json.dumps(parsed, ensure_ascii=False)
+        return trimmed
+    except Exception:
+        return trimmed
+
+
 def _build_synthetic_msg_done_frames(
     msg_id: str,
     full_text: str,
@@ -169,17 +190,29 @@ def transform_responses_stream(
         if not show_thinking:
             if dtype == "response.reasoning_text.delta":
                 continue
-            if dtype in ("response.output_item.added", "response.output_item.done"):
+            if dtype == "response.output_item.done":
+                item = data_json.get("item", {})
+                if isinstance(item, dict) and item.get("type") == "reasoning":
+                    continue
+                if isinstance(item, dict) and item.get("type") == "function_call":
+                    item["arguments"] = sanitize_json_arguments(item.get("arguments"))
+                    data_json["item"] = item
+            if dtype == "response.output_item.added":
                 item = data_json.get("item", {})
                 if isinstance(item, dict) and item.get("type") == "reasoning":
                     continue
             if dtype in ("response.completed", "response.incomplete"):
                 resp_obj = data_json.get("response", {})
                 if isinstance(resp_obj, dict) and isinstance(resp_obj.get("output"), list):
-                    resp_obj["output"] = [
-                        o for o in resp_obj["output"]
-                        if not (isinstance(o, dict) and o.get("type") == "reasoning")
-                    ]
+                    new_out = []
+                    for o in resp_obj["output"]:
+                        if isinstance(o, dict):
+                            if o.get("type") == "reasoning":
+                                continue
+                            if o.get("type") == "function_call":
+                                o["arguments"] = sanitize_json_arguments(o.get("arguments"))
+                            new_out.append(o)
+                    resp_obj["output"] = new_out
                     data_json["response"] = resp_obj
                 yield f"event: {dtype}\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
                 return
@@ -320,6 +353,8 @@ def transform_responses_stream(
             item = data_json.get("item", {})
             if item.get("type") == "function_call":
                 has_function_call = True
+                item["arguments"] = sanitize_json_arguments(item.get("arguments"))
+                data_json["item"] = item
             if item.get("type") == "reasoning" or item.get("id") == reasoning_item_id:
                 in_reasoning = False
                 continue
@@ -393,6 +428,8 @@ def transform_responses_stream(
                             new_output.append(msg_entry)
                             found_msg = True
                     else:
+                        if out_item.get("type") == "function_call":
+                            out_item["arguments"] = sanitize_json_arguments(out_item.get("arguments"))
                         new_output.append(out_item)
                 if not found_msg:
                     msg_entry = {

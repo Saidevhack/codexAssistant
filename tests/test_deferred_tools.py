@@ -111,3 +111,13 @@ def test_search_tools_bm25_matches_registered_tools():
     res_mcp = search_tools("whatsapp status")
     match_mcp = [m["name"] for m in res_mcp.get("matches", [])]
     assert "whatsapp_get_status" in match_mcp
+
+
+def test_sanitize_json_arguments_deduplicates_duplicate_keys():
+    from codex.proxy.stream import sanitize_json_arguments
+    raw_with_dups = '{"cmd": "dir", "workdir": "C:\\\\", "shell": "powershell", "workdir": "C:\\\\Users"}'
+    cleaned = sanitize_json_arguments(raw_with_dups)
+    assert cleaned.count('"workdir"') == 1
+    parsed = json.loads(cleaned)
+    assert parsed["workdir"] == "C:\\Users"
+    assert parsed["cmd"] == "dir"
