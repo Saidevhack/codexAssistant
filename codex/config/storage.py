@@ -38,6 +38,17 @@ def get_skills_dir() -> Path:
     return get_appdata_dir() / "skills"
 
 
+def get_plugins_dir() -> Path:
+    """Directory holding active plugins."""
+    return get_appdata_dir() / "plugins"
+
+
+def get_custom_tools_dir() -> Path:
+    """Directory holding custom tool definitions."""
+    return get_appdata_dir() / "custom_tools"
+
+
+
 def get_history_db_path() -> Path:
     """Path to the permanent SQLite chat history database."""
     custom = os.environ.get("CODEX_HISTORY_DB")
@@ -81,6 +92,9 @@ def init_storage(sync_profile: bool = True) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     get_sessions_dir().mkdir(parents=True, exist_ok=True)
     get_skills_dir().mkdir(parents=True, exist_ok=True)
+    get_plugins_dir().mkdir(parents=True, exist_ok=True)
+    get_custom_tools_dir().mkdir(parents=True, exist_ok=True)
+
 
     if sync_profile:
         template = Path(__file__).parent / "codex_profile.toml"

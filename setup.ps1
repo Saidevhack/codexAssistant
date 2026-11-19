@@ -60,7 +60,7 @@ if ($NpmCmd) {
     $CodexCmd = (Get-Command codex -ErrorAction SilentlyContinue)
     if (-not $CodexCmd) {
         Write-Host "[*] Official Codex CLI not found. Installing globally via npm (@openai/codex)..." -ForegroundColor Cyan
-        & npm install -g @openai/codex
+        & cmd.exe /c npm install -g @openai/codex
         $CodexCmd = (Get-Command codex -ErrorAction SilentlyContinue)
     }
 
@@ -79,7 +79,7 @@ if ($NpmCmd) {
         $WhatsAppDaemonDir = Join-Path $ScriptDir "codex\mcp\whatsapp_daemon"
         Push-Location $WhatsAppDaemonDir
         try {
-            & npm install --no-fund --no-audit --quiet
+            & cmd.exe /c npm install --no-fund --no-audit --quiet
             Write-Host "[+] WhatsApp Daemon dependencies installed." -ForegroundColor Green
         } catch {
             Write-Host "[!] Warning: Failed to auto-install WhatsApp daemon dependencies: $_" -ForegroundColor Yellow
@@ -156,6 +156,28 @@ if (Test-Path $InstructionsSource) {
     Copy-Item $InstructionsSource $InstructionsDest -Force
     Write-Host "[+] Synced authoritative instructions.md into $AppDataRoot" -ForegroundColor Green
 }
+
+# Sync environment skills from ~/.codex/skills if available
+$CodexSkillsSource = Join-Path $env:USERPROFILE ".codex\skills"
+if (Test-Path $CodexSkillsSource) {
+    Get-ChildItem -Path $CodexSkillsSource -Directory | ForEach-Object {
+        $dest = Join-Path $SkillsDir $_.Name
+        if (-not (Test-Path $dest)) {
+            Copy-Item $_.FullName -Destination $dest -Recurse -Force
+            Write-Host "[+] Synced skill $($_.Name) into $SkillsDir" -ForegroundColor Green
+        }
+    }
+}
+
+# Sync plugin cache from ~/.codex/plugins if available
+$CodexPluginsSource = Join-Path $env:USERPROFILE ".codex\plugins"
+$PluginsDest = Join-Path $AppDataRoot "plugins"
+if (Test-Path $CodexPluginsSource) {
+    if (-not (Test-Path $PluginsDest)) { New-Item -ItemType Directory -Path $PluginsDest -Force | Out-Null }
+    Copy-Item "$CodexPluginsSource\*" -Destination $PluginsDest -Recurse -Force
+    Write-Host "[+] Synced environment plugins into $PluginsDest" -ForegroundColor Green
+}
+
 
 # Sync modular MCP servers (subagent, gmail, web_search, whatsapp, telegram) into config.toml
 if (Test-Path $VenvPython) {
