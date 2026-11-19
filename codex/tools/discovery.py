@@ -44,6 +44,8 @@ def is_internal_proxy_tool(name: str, registry: Optional[ToolRegistry] = None) -
     return False
 
 NOISY_CLIENT_TOOLS = {
+    "collaboration",
+    "collaboration_mode",
     "write_stdin",
     "list_mcp_resources",
     "list_mcp_resource_templates",
@@ -179,7 +181,7 @@ class ToolRegistry:
             fn = tool.get("function") if isinstance(tool.get("function"), dict) else tool
             name = fn.get("name")
             if name and name != "search_tools":
-                if name in NOISY_CLIENT_TOOLS or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
+                if name in NOISY_CLIENT_TOOLS or "collab" in name.lower() or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
                     continue
                 self.register(tool)
                 self._client_tools.add(name)

@@ -18,12 +18,9 @@ wire_api = "responses"
 
 [features]
 multi_agent = false
-multi_agent_v2 = true
-subagent_thread_environments = true
-runtime_agent_instances = true
-
-[agents]
-max_concurrent_threads_per_session = 4
+multi_agent_v2 = false
+subagent_thread_environments = false
+runtime_agent_instances = false
 
 [windows]
 sandbox = "elevated"

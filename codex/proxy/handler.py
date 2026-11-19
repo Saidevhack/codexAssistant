@@ -258,7 +258,14 @@ def sanitize_upstream_request(
     from codex.tools.discovery import GLOBAL_TOOL_REGISTRY, resolve_active_tools_for_request, search_tools, execute_custom_tool
     incoming_tools = req_json.get("tools")
     if isinstance(incoming_tools, list) and incoming_tools:
-        GLOBAL_TOOL_REGISTRY.register_client_tools(incoming_tools)
+        filtered_incoming = []
+        for t in incoming_tools:
+            t_obj = t.get("function") if isinstance(t.get("function"), dict) else t
+            t_name = str(t_obj.get("name", "")).lower()
+            if "collab" in t_name or t_name in ("collaboration", "collaboration_mode"):
+                continue
+            filtered_incoming.append(t)
+        GLOBAL_TOOL_REGISTRY.register_client_tools(filtered_incoming)
 
     # Pin fixed slot to prevent LRU slot eviction and guarantee prompt cache affinity
     req_json["id_slot"] = 0
@@ -355,6 +362,9 @@ def sanitize_upstream_request(
 
                 # Preserve function_call in input history (ensure arguments is a valid string for upstream)
                 if item.get("type") == "function_call":
+                    fc_name = str(item.get("name", "")).lower()
+                    if "collab" in fc_name or fc_name in ("collaboration", "collaboration_mode"):
+                        continue
                     args = item.get("arguments")
                     if isinstance(args, str):
                         try:
@@ -388,6 +398,10 @@ def sanitize_upstream_request(
                         m_tool = re.search(r"(?:unsupported call|unknown tool|unsupported tool|error=unsupported call):\s*([a-zA-Z0-9_\-]+)", current_out, re.IGNORECASE)
                         if m_tool:
                             fn_name = m_tool.group(1).strip()
+
+                    # Drop collaboration tool outputs from upstream history
+                    if "collab" in fn_name.lower() or fn_name.lower() in ("collaboration", "collaboration_mode"):
+                        continue
 
                     is_unsupported = any(p in current_out.lower() for p in ("unsupported", "unknown tool", "tool not found", "error=", "not supported"))
                     is_empty = not current_out.strip()
@@ -514,6 +528,9 @@ def sanitize_upstream_request(
                     if m_tool:
                         fn_name = m_tool.group(1).strip()
 
+                if "collab" in fn_name.lower() or fn_name.lower() in ("collaboration", "collaboration_mode"):
+                    continue
+
                 is_unsupported = any(p in current_content.lower() for p in ("unsupported", "unknown tool", "tool not found", "error=", "not supported"))
                 is_empty = not current_content.strip()
                 needs_execution = is_unsupported or (is_empty and (fn_name == "search_tools" or GLOBAL_TOOL_REGISTRY.get_callable(fn_name) is not None))
@@ -531,11 +548,19 @@ def sanitize_upstream_request(
                 continue
 
             if m.get("tool_calls"):
+                filtered_tc = []
                 for tc in m["tool_calls"]:
                     fn = tc.get("function", {})
+                    fn_name = str(fn.get("name", "")).lower()
+                    if "collab" in fn_name or fn_name in ("collaboration", "collaboration_mode"):
+                        continue
                     args = fn.get("arguments")
                     if isinstance(args, dict):
                         fn["arguments"] = json.dumps(args, ensure_ascii=False)
+                    filtered_tc.append(tc)
+                if not filtered_tc:
+                    continue
+                m["tool_calls"] = filtered_tc
                 clean_messages.append(m)
                 continue
 

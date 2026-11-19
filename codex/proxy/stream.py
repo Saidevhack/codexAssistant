@@ -6,6 +6,7 @@ in the official OpenAI Codex CLI terminal, and supports instant Think-Stop suppr
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from typing import Any, Dict, Generator, List, Optional, Tuple
@@ -38,7 +39,7 @@ def extract_leaked_tools(text: str) -> Tuple[str, List[Tuple[str, str]]]:
                 p_key = p_match.group(1).strip()
                 p_val = p_match.group(2).strip()
                 param_dict[p_key] = p_val
-            extracted_tools.append((fn_name, json.dumps(param_dict, ensure_ascii=False)))
+            extracted_tools.append((fn_name, sanitize_json_arguments(json.dumps(param_dict, ensure_ascii=False))))
             continue
 
         # Case B: JSON format inside <tool_call>
@@ -48,7 +49,7 @@ def extract_leaked_tools(text: str) -> Tuple[str, List[Tuple[str, str]]]:
                 fn_name = parsed["name"]
                 fn_args = parsed.get("arguments", {})
                 args_str = json.dumps(fn_args, ensure_ascii=False) if isinstance(fn_args, dict) else str(fn_args)
-                extracted_tools.append((fn_name, args_str))
+                extracted_tools.append((fn_name, sanitize_json_arguments(args_str)))
         except Exception:
             pass
 
@@ -56,14 +57,55 @@ def extract_leaked_tools(text: str) -> Tuple[str, List[Tuple[str, str]]]:
     return clean_text, extracted_tools
 
 
+def _clean_argument_dict(d: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Sanitizes dictionary arguments before passing to Codex CLI's Rust parser:
+    1. Expands dynamic user home (~) and environment variables ($env:VAR, %VAR%, $VAR).
+    2. Validates that workdir exists on disk; drops non-existent or invalid paths
+       so Codex CLI falls back safely to its turn cwd, preventing Win32 error 267
+       ('Failed to create unified exec process: The directory name is invalid').
+    """
+    cleaned = dict(d)
+    if "workdir" in cleaned:
+        val = cleaned["workdir"]
+        if not isinstance(val, str) or not val.strip():
+            cleaned.pop("workdir", None)
+        else:
+            raw_val = val.strip()
+            # Dynamically resolve environment variables (e.g. $env:USERPROFILE, %USERPROFILE%, $HOME)
+            expanded = raw_val
+            if "$env:" in expanded.lower():
+                expanded = re.sub(
+                    r"(?i)\$env:([a-zA-Z0-9_]+)",
+                    lambda m: os.environ.get(m.group(1), ""),
+                    expanded,
+                )
+            expanded = os.path.expanduser(os.path.expandvars(expanded))
+
+            # Verify if the expanded path is an existing directory
+            if os.path.isdir(expanded):
+                cleaned["workdir"] = os.path.abspath(expanded)
+            else:
+                # Try resolving relative to current working directory
+                abs_rel = os.path.abspath(os.path.join(os.getcwd(), expanded))
+                if os.path.isdir(abs_rel):
+                    cleaned["workdir"] = abs_rel
+                else:
+                    # Non-existent directory: dropping workdir prevents Codex CLI process creation
+                    # from crashing with: "Failed to create unified exec process: The directory name is invalid. (os error 267)"
+                    cleaned.pop("workdir", None)
+    return cleaned
+
+
 def sanitize_json_arguments(raw_args: Any) -> str:
     """
     Deduplicate and sanitize JSON arguments to ensure Rust serde_json in Codex CLI
-    never crashes on duplicate keys emitted by upstream LLMs (e.g. duplicate workdir).
+    never crashes on duplicate keys emitted by upstream LLMs (e.g. duplicate workdir),
+    and validates/expands workdir paths dynamically.
     """
     if not isinstance(raw_args, str):
         if isinstance(raw_args, dict):
-            return json.dumps(raw_args, ensure_ascii=False)
+            return json.dumps(_clean_argument_dict(raw_args), ensure_ascii=False)
         return "{}"
     trimmed = raw_args.strip()
     if not trimmed:
@@ -71,7 +113,8 @@ def sanitize_json_arguments(raw_args: Any) -> str:
     try:
         parsed = json.loads(trimmed)
         if isinstance(parsed, dict):
-            return json.dumps(parsed, ensure_ascii=False)
+            cleaned = _clean_argument_dict(parsed)
+            return json.dumps(cleaned, ensure_ascii=False)
         return trimmed
     except Exception:
         return trimmed

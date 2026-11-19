@@ -121,3 +121,83 @@ def test_sanitize_json_arguments_deduplicates_duplicate_keys():
     parsed = json.loads(cleaned)
     assert parsed["workdir"] == "C:\\Users"
     assert parsed["cmd"] == "dir"
+
+
+def test_sanitize_json_arguments_resolves_and_validates_workdir():
+    import os
+    from codex.proxy.stream import sanitize_json_arguments
+
+    # 1. Dynamic expansion of ~ to real user home
+    cleaned_tilde = sanitize_json_arguments('{"cmd": "dir", "workdir": "~"}')
+    parsed_tilde = json.loads(cleaned_tilde)
+    expected_home = os.path.abspath(os.path.expanduser("~"))
+    assert parsed_tilde["workdir"] == expected_home
+    assert os.path.isdir(parsed_tilde["workdir"])
+
+    # 2. Dynamic expansion of environment variable $env:USERPROFILE
+    cleaned_env = sanitize_json_arguments('{"cmd": "dir", "workdir": "$env:USERPROFILE"}')
+    parsed_env = json.loads(cleaned_env)
+    assert os.path.isdir(parsed_env["workdir"])
+
+    # 3. Non-existent directory dropped to allow Codex CLI to safely default to turn cwd
+    cleaned_invalid = sanitize_json_arguments('{"cmd": "dir", "workdir": "non_existent_dir_random_987654"}')
+    parsed_invalid = json.loads(cleaned_invalid)
+    assert "workdir" not in parsed_invalid
+    assert parsed_invalid["cmd"] == "dir"
+
+    # 4. Empty or blank workdir dropped
+    cleaned_blank = sanitize_json_arguments('{"cmd": "dir", "workdir": "   "}')
+    parsed_blank = json.loads(cleaned_blank)
+    assert "workdir" not in parsed_blank
+
+
+def test_collaboration_tools_excluded_from_registration_and_history():
+    from codex.tools.discovery import GLOBAL_TOOL_REGISTRY
+    from codex.proxy.handler import sanitize_upstream_request
+
+    # 1. Excluded from client tool registration
+    incoming = [
+        {"type": "function", "function": {"name": "collaboration", "description": "collab tool"}},
+        {"type": "function", "function": {"name": "collaboration_mode", "description": "collab mode"}},
+        {"type": "function", "function": {"name": "exec_command", "description": "exec command"}},
+    ]
+    GLOBAL_TOOL_REGISTRY.register_client_tools(incoming)
+    assert not GLOBAL_TOOL_REGISTRY.is_client_tool("collaboration")
+    assert not GLOBAL_TOOL_REGISTRY.is_client_tool("collaboration_mode")
+    assert GLOBAL_TOOL_REGISTRY.is_client_tool("exec_command")
+
+    # 2. Purged from upstream input history
+    req = {
+        "model": "qwen36-35b",
+        "tools": incoming,
+        "input": [
+            {"type": "message", "role": "user", "content": "review codebase"},
+            {"type": "function_call", "id": "fc_collab_1", "call_id": "call_collab_1", "name": "collaboration", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_collab_1", "output": "error=unsupported call: collaboration"},
+            {"type": "message", "role": "assistant", "content": "Let me try another approach."},
+        ]
+    }
+    sanitized = sanitize_upstream_request(
+        req_json=req,
+        path="/v1/responses",
+        think_tag="<|think_off|>",
+        guidance="Direct",
+        thinking_on=False,
+        effort="none",
+        active_model="qwen36-35b",
+        remote_base="https://example.com",
+        auth_key="test-key",
+    )
+    data = json.loads(sanitized.decode("utf-8"))
+
+    # Active tools sent upstream must not contain collaboration
+    tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
+    assert "collaboration" not in tool_names
+    assert "collaboration_mode" not in tool_names
+
+    # Clean input history must not contain collaboration calls or outputs
+    input_items = data.get("input", [])
+    for itm in input_items:
+        assert itm.get("name") != "collaboration"
+        assert "collaboration" not in str(itm.get("output", ""))
+
