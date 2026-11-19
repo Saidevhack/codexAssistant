@@ -360,6 +360,8 @@ def sanitize_upstream_request(
 
                 # Preserve function_call in input history (ensure arguments is a valid string for upstream)
                 if item.get("type") == "function_call":
+                    from codex.proxy.stream import maybe_convert_exec_to_custom_tool
+                    item = maybe_convert_exec_to_custom_tool(item)
                     fc_name = str(item.get("name", "")).lower()
                     if "collab" in fc_name or fc_name in ("collaboration", "collaboration_mode"):
                         continue
@@ -559,6 +561,13 @@ def sanitize_upstream_request(
                 filtered_tc = []
                 for tc in m["tool_calls"]:
                     fn = tc.get("function", {})
+                    fn_item = {"type": "function_call", "name": fn.get("name"), "arguments": fn.get("arguments")}
+                    from codex.proxy.stream import maybe_convert_exec_to_custom_tool
+                    converted = maybe_convert_exec_to_custom_tool(fn_item)
+                    if converted.get("name"):
+                        fn["name"] = converted["name"]
+                    if converted.get("arguments"):
+                        fn["arguments"] = converted["arguments"]
                     fn_name = str(fn.get("name", "")).lower()
                     if "collab" in fn_name or fn_name in ("collaboration", "collaboration_mode"):
                         continue

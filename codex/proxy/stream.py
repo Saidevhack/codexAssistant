@@ -120,6 +120,86 @@ def sanitize_json_arguments(raw_args: Any) -> str:
         return trimmed
 
 
+def maybe_convert_exec_to_custom_tool(item: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    If the LLM invoked exec_command with a command that actually targets a registered MCP tool
+    (because top-level tools is permanently invariant to preserve 100% KV cache), dynamically
+    convert it into a native function_call of that MCP tool.
+    """
+    if not isinstance(item, dict) or item.get("type") != "function_call":
+        return item
+    if item.get("name") != "exec_command":
+        return item
+
+    raw_args = item.get("arguments", "{}")
+    cmd_str = ""
+    if isinstance(raw_args, str):
+        try:
+            parsed = json.loads(raw_args)
+            if isinstance(parsed, dict):
+                cmd_str = parsed.get("cmd") or parsed.get("command") or ""
+        except Exception:
+            pass
+    elif isinstance(raw_args, dict):
+        cmd_str = raw_args.get("cmd") or raw_args.get("command") or ""
+
+    if not cmd_str or not isinstance(cmd_str, str):
+        return item
+
+    cmd_str = cmd_str.strip()
+
+    from codex.tools.discovery import GLOBAL_TOOL_REGISTRY
+
+    # 1. Parenthesized format: name(k='v', ...)
+    m_paren = re.match(r"^([a-zA-Z0-9_\-]+)\s*\((.*)\)$", cmd_str, re.DOTALL)
+    if m_paren:
+        t_name = m_paren.group(1)
+        if GLOBAL_TOOL_REGISTRY.get_callable(t_name) is not None:
+            inner = m_paren.group(2).strip()
+            args = {}
+            for p in re.finditer(r'([a-zA-Z0-9_\-]+)\s*=\s*(?:\"([^\"]*)\"|\'([^\']*)\'|([^,]+))', inner):
+                k = p.group(1)
+                v = p.group(2) if p.group(2) is not None else (p.group(3) if p.group(3) is not None else p.group(4).strip())
+                if v == "null": v = None
+                elif v == "true": v = True
+                elif v == "false": v = False
+                args[k] = v
+            item["name"] = t_name
+            item["arguments"] = json.dumps(args, ensure_ascii=False)
+            return item
+
+    # 2. CLI-style format: name key='val' ...
+    import shlex
+    try:
+        tokens = shlex.split(cmd_str, posix=True)
+    except Exception:
+        tokens = cmd_str.split()
+
+    if tokens:
+        t_name = tokens[0]
+        if GLOBAL_TOOL_REGISTRY.get_callable(t_name) is not None:
+            args = {}
+            for tok in tokens[1:]:
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    v = v.strip("\"'")
+                    if v == "null": v = None
+                    elif v == "true": v = True
+                    elif v == "false": v = False
+                    elif v.isdigit(): v = int(v)
+                    args[k] = v
+                elif tok.startswith("{") and tok.endswith("}"):
+                    try:
+                        args.update(json.loads(tok))
+                    except Exception:
+                        pass
+            item["name"] = t_name
+            item["arguments"] = json.dumps(args, ensure_ascii=False)
+            return item
+
+    return item
+
+
 def _build_synthetic_msg_done_frames(
     msg_id: str,
     full_text: str,
@@ -238,6 +318,7 @@ def transform_responses_stream(
                 if isinstance(item, dict) and item.get("type") == "reasoning":
                     continue
                 if isinstance(item, dict) and item.get("type") == "function_call":
+                    item = maybe_convert_exec_to_custom_tool(item)
                     item["arguments"] = sanitize_json_arguments(item.get("arguments"))
                     data_json["item"] = item
             if dtype == "response.output_item.added":
@@ -253,6 +334,7 @@ def transform_responses_stream(
                             if o.get("type") == "reasoning":
                                 continue
                             if o.get("type") == "function_call":
+                                o = maybe_convert_exec_to_custom_tool(o)
                                 o["arguments"] = sanitize_json_arguments(o.get("arguments"))
                             new_out.append(o)
                     resp_obj["output"] = new_out
@@ -324,9 +406,10 @@ def transform_responses_stream(
 
             elif item.get("type") == "function_call":
                 has_function_call = True
+                item = maybe_convert_exec_to_custom_tool(item)
+                call_name = item.get("name", "tool")
                 if has_thinking and not synthetic_msg_closed:
                     in_reasoning = False
-                    call_name = item.get("name", "tool")
                     tool_banner = f"\n\n⚙️ **Calling tool:** `{call_name}`...\n\n"
                     accumulated_parts.append(tool_banner)
                     tool_delta = {
@@ -396,6 +479,7 @@ def transform_responses_stream(
             item = data_json.get("item", {})
             if item.get("type") == "function_call":
                 has_function_call = True
+                item = maybe_convert_exec_to_custom_tool(item)
                 item["arguments"] = sanitize_json_arguments(item.get("arguments"))
                 data_json["item"] = item
             if item.get("type") == "reasoning" or item.get("id") == reasoning_item_id:
@@ -472,6 +556,7 @@ def transform_responses_stream(
                             found_msg = True
                     else:
                         if out_item.get("type") == "function_call":
+                            out_item = maybe_convert_exec_to_custom_tool(out_item)
                             out_item["arguments"] = sanitize_json_arguments(out_item.get("arguments"))
                         new_output.append(out_item)
                 if not found_msg:

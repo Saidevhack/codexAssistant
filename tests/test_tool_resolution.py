@@ -127,15 +127,22 @@ def test_sanitize_upstream_request_activates_discovered_tools_when_search_interc
     data = json.loads(sanitized_bytes.decode("utf-8"))
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
 
-    # Verify discovered tools are dynamically activated in tools array
-    assert "telegram_send_message" in tool_names
-    assert "telegram_get_status" in tool_names
+    # Verify top-level tools remain invariant (preserving 100% KV cache at Token 0)
+    assert "search_tools" in tool_names
+    assert "telegram_send_message" not in tool_names
+
+    # Verify discovered tools are attached at the turn level in function_call_output
+    items = data.get("input", [])
+    fco_items = [itm for itm in items if itm.get("type") == "function_call_output"]
+    assert len(fco_items) == 1
+    assert "error=unsupported call" not in fco_items[0]["output"]
+    assert "telegram_send_message" in fco_items[0]["output"]
 
 
 def test_sanitize_upstream_request_chat_completions_activates_discovered_tools():
     """
-    Test that when Codex CLI passes error in chat completions (/v1/chat/completions),
-    discovered tools are dynamically activated in req_json['tools'].
+    Test that in chat completions (/v1/chat/completions), top-level tools remain invariant
+    and discovered tools are attached at the turn level.
     """
     req = {
         "model": "qwen36-35b",
@@ -172,8 +179,14 @@ def test_sanitize_upstream_request_chat_completions_activates_discovered_tools()
     data = json.loads(sanitized_bytes.decode("utf-8"))
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
 
-    assert "telegram_send_message" in tool_names
-    assert "telegram_get_status" in tool_names
+    # Invariant at Token 0
+    assert "search_tools" in tool_names
+    assert "telegram_send_message" not in tool_names
+
+    # Attached at turn level
+    tool_msgs = [m for m in data.get("messages", []) if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1
+    assert "telegram_send_message" in tool_msgs[0]["content"]
 
 
 def test_multi_turn_dynamic_mcp_execution_and_cache_no_replay():

@@ -45,7 +45,7 @@ def test_dynamic_activation_of_discovered_tools():
         }
     ])
 
-    # When search_tools output is in history, discovered tools are dynamically activated
+    # Invariant top-level tools preserve 100% KV cache at Token 0 across search discovery turns
     history_with_search = [
         {"type": "message", "role": "user", "content": "send message"},
         {"type": "function_call", "name": "search_tools", "call_id": "c1", "arguments": '{"query": "telegram"}'},
@@ -56,7 +56,18 @@ def test_dynamic_activation_of_discovered_tools():
     
     assert "search_tools" in tool_names
     assert "exec_command" in tool_names
-    assert "telegram_send_message" in tool_names
+    assert "telegram_send_message" not in tool_names  # Invariant at Token 0 to preserve KV cache
+
+    # Discovered tools are dynamically converted from exec_command or <tool_call> at the turn level
+    from codex.proxy.stream import maybe_convert_exec_to_custom_tool
+    test_call = {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": '{"cmd": "telegram_send_message message=\'hello\'"}'
+    }
+    converted = maybe_convert_exec_to_custom_tool(test_call)
+    assert converted["name"] == "telegram_send_message"
+    assert "hello" in converted["arguments"]
 
 
 def test_kv_cache_prefix_preservation_without_new_tools():
@@ -79,6 +90,27 @@ def test_kv_cache_prefix_preservation_without_new_tools():
     # Top-level tools array remains 100% identical across turns: KV cache prefix is invariant
     assert t1 == t2
     assert t1_names == t2_names == ["search_tools", "exec_command"]
+
+
+def test_maybe_convert_exec_to_custom_tool_edge_cases():
+    import json
+    from codex.proxy.stream import maybe_convert_exec_to_custom_tool
+
+    cases = [
+        ('telegram_send_message message="Hello Sai!" chat_id=null', 'telegram_send_message', 'Hello Sai!'),
+        ('telegram_send_message(message="Hello Sai!")', 'telegram_send_message', 'Hello Sai!'),
+        ('whatsapp_send_message phone_number="12345" message="Hi"', 'whatsapp_send_message', '12345'),
+        ('subagent_delegate task_name="audit" goal="find bugs" scope="src/"', 'subagent_delegate', 'audit'),
+        ('git status -s', 'exec_command', None),
+        ('pytest -q', 'exec_command', None),
+    ]
+
+    for cmd, expected_tool, expected_val in cases:
+        item = {'type': 'function_call', 'name': 'exec_command', 'arguments': json.dumps({'cmd': cmd})}
+        res = maybe_convert_exec_to_custom_tool(item)
+        assert res['name'] == expected_tool
+        if expected_val:
+            assert expected_val in res['arguments']
 
 
 def test_search_tools_returns_exact_invocation_syntax():
