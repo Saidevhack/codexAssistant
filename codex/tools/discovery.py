@@ -401,10 +401,11 @@ def resolve_active_tools_for_request(
     """
     Dynamically resolves active tools:
     1. Keeps search_tools as the primary discovery gateway for MCP tools.
-    2. Keeps client native tools (exec_command, apply_patch) always active if registered.
-    3. Inspects conversation history (raw_input). When a search_tools output in history
-       contains discovered tools (tools_attached or matches), those schemas are
-       dynamically activated and appended for subsequent turns so the model can invoke them.
+    2. Keeps client native tools (exec_command, apply_patch) invariant if registered.
+    3. Guarantees 100% KV cache preservation: Top-level API tools array is permanently
+       invariant across turns. Discovered MCP capabilities are attached dynamically
+       at the turn level in function_call_output at the tail of history, NEVER mutating
+       the top-level prefix.
     """
     reg = registry or GLOBAL_TOOL_REGISTRY
     nested = not is_responses_api
@@ -412,38 +413,11 @@ def resolve_active_tools_for_request(
         "search_tools": format_tool_schema(SEARCH_TOOLS_TOOL, nested=nested),
     }
 
-    # Dynamically include whatever tools Codex CLI natively registered
+    # Dynamically include whatever tools Codex CLI natively registered (invariant across turns)
     for client_tool in reg.get_client_tools():
         fn = client_tool.get("function") if isinstance(client_tool.get("function"), dict) else client_tool
         c_name = fn.get("name")
         if c_name and c_name not in active_tools and c_name not in NOISY_CLIENT_TOOLS:
             active_tools[c_name] = format_tool_schema(client_tool, nested=nested)
-
-    discovered_names: set[str] = set()
-    if isinstance(raw_input, list):
-        for item in raw_input:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == "function_call_output" or item.get("role") == "tool":
-                out_content = item.get("output") or item.get("content") or ""
-                if isinstance(out_content, str) and out_content.strip():
-                    try:
-                        data = json.loads(out_content)
-                        if isinstance(data, dict):
-                            for t in data.get("tools_attached", []):
-                                if isinstance(t, str):
-                                    discovered_names.add(t)
-                            for m in data.get("matches", []):
-                                if isinstance(m, dict) and m.get("name"):
-                                    discovered_names.add(m["name"])
-                    except Exception:
-                        pass
-
-    for name in sorted(discovered_names):
-        if name in active_tools or name in NOISY_CLIENT_TOOLS or any(name.lower().startswith(p) for p in DISABLED_DISCOVERY_PREFIXES):
-            continue
-        tool_def = reg.get(name)
-        if tool_def:
-            active_tools[name] = format_tool_schema(tool_def, nested=nested)
 
     return list(active_tools.values())

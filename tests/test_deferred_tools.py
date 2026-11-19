@@ -57,6 +57,28 @@ def test_dynamic_activation_of_discovered_tools():
     assert "exec_command" in tool_names
 
 
+def test_kv_cache_prefix_preservation_across_discovery():
+    GLOBAL_TOOL_REGISTRY.register_client_tools([
+        {"type": "function", "name": "exec_command", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}}
+    ])
+    # Turn 1
+    t1 = resolve_active_tools_for_request([{"type": "message", "role": "user", "content": "search tools"}])
+    t1_names = [t.get("name") or t.get("function", {}).get("name") for t in t1]
+    
+    # Turn 2: search_tools returned subagent_inspect and web_search in history
+    history_after_search = [
+        {"type": "message", "role": "user", "content": "search tools"},
+        {"type": "function_call", "name": "search_tools", "call_id": "c1", "arguments": '{"query": "inspect"}'},
+        {"type": "function_call_output", "call_id": "c1", "output": '{"tools_attached": ["subagent_inspect", "web_search"], "status": "activated"}'}
+    ]
+    t2 = resolve_active_tools_for_request(history_after_search)
+    t2_names = [t.get("name") or t.get("function", {}).get("name") for t in t2]
+    
+    # Top-level tools array remains 100% identical across turns: KV cache prefix is invariant
+    assert t1 == t2
+    assert t1_names == t2_names == ["search_tools", "exec_command"]
+
+
 def test_search_tools_returns_exact_invocation_syntax():
     # Register client tool
     GLOBAL_TOOL_REGISTRY.register_client_tools([
