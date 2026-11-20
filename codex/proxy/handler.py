@@ -21,6 +21,15 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import urllib3
+
+# Global persistent connection pool with Keep-Alive to eliminate TLS handshake latency
+_HTTP_POOL = urllib3.PoolManager(
+    maxsize=8,
+    timeout=urllib3.Timeout(connect=15.0, read=300.0),
+    retries=urllib3.Retry(total=2, backoff_factor=0.2, status_forcelist=[502, 503, 504]),
+)
+
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
@@ -799,12 +808,18 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
             "Content-Type": "application/json",
             "Authorization": f"Bearer {auth_key}",
             "User-Agent": "CodexAssistant-Proxy/1.0",
-            "Connection": "close",
+            "Connection": "keep-alive",
         }
 
         try:
-            proxy_req = urllib.request.Request(remote_url, data=outbound_body, headers=req_headers, method="POST")
-            with urllib.request.urlopen(proxy_req, timeout=120) as remote_resp:
+            remote_resp = _HTTP_POOL.request(
+                "POST",
+                remote_url,
+                body=outbound_body,
+                headers=req_headers,
+                preload_content=False,
+            )
+            try:
                 self.send_response(remote_resp.status)
                 self._send_cors_headers()
 
@@ -836,27 +851,25 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
                             except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
                                 break
 
-                    try:
-                        remote_resp.close()
-                    except Exception:
-                        pass
                     self.close_connection = True
                 else:
-                    data = remote_resp.read()
+                    data = remote_resp.data
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
+            finally:
+                remote_resp.release_conn()
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
-        except urllib.error.HTTPError as e:
-            err_data = e.read()
+        except urllib3.exceptions.HTTPError as e:
             try:
-                self.send_response(e.code)
+                err_msg = json.dumps({"error": {"message": f"Proxy upstream HTTP error: {e}", "type": "proxy_error"}}).encode("utf-8")
+                self.send_response(502)
                 self._send_cors_headers()
-                self.send_header("Content-Type", e.headers.get("Content-Type", "application/json"))
-                self.send_header("Content-Length", str(len(err_data)))
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err_msg)))
                 self.end_headers()
-                self.wfile.write(err_data)
+                self.wfile.write(err_msg)
             except Exception:
                 pass
         except Exception as e:
@@ -864,6 +877,12 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
                 err_msg = json.dumps({"error": {"message": f"Proxy upstream error: {e}", "type": "proxy_error"}}).encode("utf-8")
                 self.send_response(502)
                 self._send_cors_headers()
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err_msg)))
+                self.end_headers()
+                self.wfile.write(err_msg)
+            except Exception:
+                pass
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(err_msg)))
                 self.end_headers()
