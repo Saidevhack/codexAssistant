@@ -91,6 +91,52 @@ def main() -> None:
     print(f"[*] Opening browser for Google OAuth: {auth_url}")
     webbrowser.open(auth_url)
 
+    class OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/callback":
+                qs = urllib.parse.parse_qs(parsed.query)
+                code = qs.get("code", [None])[0]
+                if code:
+                    try:
+                        token_res = exchange_code_for_refresh_token(c_id, c_sec, code, DEFAULT_LOOPBACK_REDIRECT)
+                        rtok = token_res.get("refresh_token")
+                        if rtok:
+                            upsert_env_var(env_path, "GMAIL_REFRESH_TOKEN", rtok)
+                            self.send_response(200)
+                            self.send_header("Content-type", "text/html")
+                            self.end_headers()
+                            self.wfile.write(b"<h1>Gmail Authorization Successful!</h1><p>You can close this tab now.</p>")
+                            print(f"[+] Successfully refreshed GMAIL_REFRESH_TOKEN and updated {env_path.name}!")
+                        else:
+                            self.send_response(200)
+                            self.send_header("Content-type", "text/html")
+                            self.end_headers()
+                            self.wfile.write(b"<h1>No refresh token returned</h1><p>Did you check prompt=consent?</p>")
+                    except Exception as e:
+                        self.send_response(500)
+                        self.send_header("Content-type", "text/html")
+                        self.end_headers()
+                        self.wfile.write(f"<h1>Error exchanging token: {e}</h1>".encode("utf-8"))
+                else:
+                    self.send_response(400)
+                    self.end_headers()
+                
+                # Shut down server after handling callback
+                import threading
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", DEFAULT_LOOPBACK_PORT), OAuthCallbackHandler)
+    print(f"[*] Listening on http://127.0.0.1:{DEFAULT_LOOPBACK_PORT}/callback ...")
+    server.serve_forever()
+    print("[+] OAuth authorization flow completed!")
+
 
 if __name__ == "__main__":
     main()

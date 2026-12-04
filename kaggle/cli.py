@@ -114,7 +114,7 @@ def main_menu() -> None:
         print_banner()
         print("Control Center Operations:")
         print("  [1] Authentication & Multi-Account Switcher")
-        print("  [2] Model Catalog (Qwen 3.6 / Qwen 3.8 [1-Slot 128k & 2-Slot 86k])")
+        print("  [2] Model Catalog (Qwen 3.6 [2-Slot 64k] / Qwen 3.8 [1-Slot 128k & 2-Slot 86k])")
         print("  [3] Test Kaggle API Connection")
         print("  [4] Ping Remote Tunnel Endpoint")
         print("  [5] Live Chat with Active Model (Stream via Kaggle GPU)")

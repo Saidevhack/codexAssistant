@@ -93,51 +93,98 @@ def sync_config_with_live_model(model_id: str, context_size: int, reasoning_effo
         compact_updated = False
 
         compact_limit = int(context_size * 0.88)
+        upstream_updated = False
 
         for line in content.splitlines():
-            if line.strip().startswith("model ="):
-                updated_lines.append('model = "gpt-4o"')
-            elif line.strip().startswith("model_reasoning_effort ="):
+            sline = line.strip()
+            if sline.startswith("model ="):
+                updated_lines.append('model = "gpt-5.5"')
+            elif sline.startswith("upstream_model ="):
+                continue  # Suppress unrecognized setting from config.toml
+            elif sline == "multi_agent = false":
+                continue  # Suppress deprecated setting in features table
+            elif sline.startswith("model_reasoning_effort ="):
                 updated_lines.append(f'model_reasoning_effort = "{reasoning_effort}"')
                 effort_updated = True
-            elif line.strip().startswith("model_context_window ="):
+            elif sline.startswith("model_context_window ="):
                 updated_lines.append(f'model_context_window = {context_size}')
                 ctx_updated = True
-            elif line.strip().startswith("model_auto_compact_token_limit ="):
+            elif sline.startswith("model_auto_compact_token_limit ="):
                 updated_lines.append(f'model_auto_compact_token_limit = {compact_limit}')
                 compact_updated = True
-            elif line.strip().startswith("tool_output_token_limit ="):
-                updated_lines.append("tool_output_token_limit = 4000")
+            elif sline.startswith("tool_output_token_limit ="):
+                updated_lines.append("tool_output_token_limit = 16000")
             else:
                 updated_lines.append(line)
 
+        # Ensure [agents] enabled = true is present without deprecated multi_agent warning
+        has_agents_table = any(l.strip() == "[agents]" for l in updated_lines)
+        if not has_agents_table:
+            inserted = False
+            for idx, l in enumerate(updated_lines):
+                if l.strip() == "[features]":
+                    updated_lines.insert(idx, "")
+                    updated_lines.insert(idx, "enabled = true")
+                    updated_lines.insert(idx, "[agents]")
+                    inserted = True
+                    break
+            if not inserted:
+                updated_lines.extend(["", "[agents]", "enabled = true"])
+
+        has_default_rui = any(l.strip().startswith("default_mode_request_user_input") for l in updated_lines)
+        if not has_default_rui:
+            features_idx = next((idx for idx, l in enumerate(updated_lines) if l.strip() == "[features]"), None)
+            if features_idx is not None:
+                updated_lines.insert(features_idx + 1, "default_mode_request_user_input = true")
+            else:
+                updated_lines.extend(["", "[features]", "default_mode_request_user_input = true"])
+
+        for tool_section in ("[tools.update_plan]", "[tools.experimental_request_user_input]"):
+            if not any(l.strip() == tool_section for l in updated_lines):
+                updated_lines.extend(["", tool_section, "enabled = true"])
+
+        def _insert_top_level_key(lines: list[str], key_line: str) -> list[str]:
+            result = []
+            inserted = False
+            for line in lines:
+                result.append(line)
+                if not inserted and line.strip().startswith("model_provider ="):
+                    result.append(key_line)
+                    inserted = True
+            if not inserted:
+                result.insert(0, key_line)
+            return result
+
         if not effort_updated:
-            new_lines = []
-            for line in updated_lines:
-                new_lines.append(line)
-                if line.strip().startswith("model_provider ="):
-                    new_lines.append(f'model_reasoning_effort = "{reasoning_effort}"')
-                    effort_updated = True
-            if not effort_updated:
-                new_lines.insert(0, f'model_reasoning_effort = "{reasoning_effort}"')
-            updated_lines = new_lines
+            updated_lines = _insert_top_level_key(updated_lines, f'model_reasoning_effort = "{reasoning_effort}"')
+        if not ctx_updated:
+            updated_lines = _insert_top_level_key(updated_lines, f"model_context_window = {context_size}")
+        if not compact_updated:
+            updated_lines = _insert_top_level_key(updated_lines, f"model_auto_compact_token_limit = {compact_limit}")
 
         config_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+        try:
+            (config_path.parent / "model_target.txt").write_text(model_id, encoding="utf-8")
+        except Exception:
+            pass
         return True
     except Exception:
         return False
 
 
-def run_launch_probe() -> None:
+def run_launch_probe(quiet: bool = True) -> None:
     """
-    Print the startup diagnostic banner before launching Codex CLI.
+    Probe endpoint, sync active model/profile, and optionally display startup diagnostic banner.
+    quiet=True (default for interactive CLI) performs sync silently without stdout clutter.
+    quiet=False displays the full diagnostic health check banner.
     """
     appdata = get_appdata_dir()
     ok, info = probe_remote_endpoint(timeout=3.5)
 
-    print("\n" + "=" * 62)
-    print("           CodexAssistant Endpoint Health Check           ")
-    print("=" * 62)
+    if not quiet:
+        print("\n" + "=" * 62)
+        print("           CodexAssistant Endpoint Health Check           ")
+        print("=" * 62)
 
     if ok:
         model_id = info["model_id"]
@@ -156,40 +203,37 @@ def run_launch_probe() -> None:
         # must match its actual per-slot boundary to prevent slot overflow.
         slot_ctx = ctx // slots if slots > 1 else ctx
 
-        from codex.proxy.thinking_state import get_thinking_enabled, get_reasoning_effort
-        think_on = get_thinking_enabled()
-        effort = get_reasoning_effort() if think_on else "none"
-        think_status_str = f"ON ({effort.upper()} effort)" if think_on else "OFF (THINK STOP active)"
+        # Auto-align the local Codex profile with per-slot context window (preserve user's reasoning_effort)
+        sync_config_with_live_model(model_id, slot_ctx)
 
-        # Auto-align the local Codex profile with per-slot context window
-        sync_config_with_live_model(model_id, slot_ctx, reasoning_effort=effort)
+        # Sync modular MCP servers (discovery, subagent, etc.) into config.toml
+        try:
+            from codex.mcp.registry import get_registry
+            get_registry().sync_to_config_toml()
+        except Exception:
+            pass
 
-        # Sync modular MCP servers (subagent, etc.) into config.toml (Disabled: focusing exclusively on Codex native tools)
-        # try:
-        #     from codex.mcp.registry import get_registry
-        #     get_registry().sync_to_config_toml()
-        # except Exception:
-        #     pass
-
-        print(f"  • Endpoint Status  : [ONLINE] ({lat} ms round-trip)")
-        print(f"  • Remote Tunnel    : {url}")
-        print(f"  • Active Model     : {display_name}")
-        if slots > 1:
-            print(f"  • Live Context     : {slot_ctx:,} tokens/slot (Total {ctx:,} across {slots} slots | Auto-compact at ~{int(slot_ctx*0.88):,})")
-        else:
-            print(f"  • Live Context     : {ctx:,} tokens (Auto-compact at ~{int(ctx*0.88):,})")
-        print(f"  • Multimodal Vision: {'Yes (Enabled)' if has_vision else 'No'}")
-        print(f"  • Thinking Control : {think_status_str} (Use: think on|off|stop|low|high)")
-        print(f"  • Codex Profile    : Synced with active model in %APPDATA%\\Assistant")
+        if not quiet:
+            print(f"  • Endpoint Status  : [ONLINE] ({lat} ms round-trip)")
+            print(f"  • Remote Tunnel    : {url}")
+            print(f"  • Active Model     : {display_name}")
+            if slots > 1:
+                print(f"  • Live Context     : {slot_ctx:,} tokens/slot (Total {ctx:,} across {slots} slots | Auto-compact at ~{int(slot_ctx*0.88):,})")
+            else:
+                print(f"  • Live Context     : {ctx:,} tokens (Auto-compact at ~{int(ctx*0.88):,})")
+            print(f"  • Multimodal Vision: {'Yes (Enabled)' if has_vision else 'No'}")
+            print(f"  • Codex Profile    : Synced with active model in %APPDATA%\\Assistant")
     else:
-        err = info.get("error", "UNKNOWN")
-        url = info.get("url", "None")
-        print(f"  • Endpoint Status  : [OFFLINE] ({err})")
-        print(f"  • Configured Tunnel: {url}")
-        print(f"  • Notice           : Remote Kaggle worker is not responding.")
-        print(f"  • Solution         : Run 'codex-assistant hub' -> Option [6] to deploy.")
-    print("=" * 62 + "\n")
+        if not quiet:
+            err = info.get("error", "UNKNOWN")
+            url = info.get("url", "None")
+            print(f"  • Endpoint Status  : [OFFLINE] ({err})")
+            print(f"  • Configured Tunnel: {url}")
+            print(f"  • Notice           : Remote Kaggle worker is not responding.")
+            print(f"  • Solution         : Run 'codex-assistant hub' -> Option [6] to deploy.")
+    if not quiet:
+        print("=" * 62 + "\n")
 
 
 if __name__ == "__main__":
-    run_launch_probe()
+    run_launch_probe(quiet=False)

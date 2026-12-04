@@ -68,6 +68,9 @@ scratch/
 .tmp/
 tmp/
 *.thinking_state.json
+last_incoming_req.json
+last_outbound_req.json
+patch_test.txt
 active_workspace.txt
 whatsapp_auth/
 **/whatsapp_auth/
@@ -87,3 +90,5 @@ desktop.ini
 .idea/
 *.sublime-project
 *.sublime-workspace
+
+fibonacci_script.py

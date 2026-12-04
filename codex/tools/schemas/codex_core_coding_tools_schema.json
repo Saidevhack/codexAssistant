@@ -1,0 +1,575 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CodexCoreCodingToolsCatalog",
+  "description": "Verified, lossless schema specification for core coding and editing tools (exec_command, apply_patch, write_stdin, view_image) and UTC clock tool of OpenAI Codex CLI",
+  "schema_version": "1.2.0",
+  "engine": "codex-cli 0.170.0",
+  "tools": {
+    "exec_command": {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Core coding and terminal tool. Run terminal and PowerShell commands in the workspace (compilers, tests, git, linters, scripts).\n\nIdiomatic Windows Patterns:\n- Search: `git grep -n \"keyword\"` or `Select-String -Pattern \"regex\" -Path file.py`\n- Targeted Reading: `Get-Content file.py -Head 40` or `Get-Content file.py | Select-Object -Skip 50 -First 30` (avoid full-file dumps on large files)\n- Error & Exit Code Awareness: Always inspect stderr and command output before running dependent actions. Check `$LASTEXITCODE` or `$?` when verifying build or test steps; never proceed blindly if an error trace is present.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string",
+            "description": "Shell command to execute."
+          },
+          "justification": {
+            "type": "string",
+            "description": "User-facing approval question for `require_escalated`; omit otherwise."
+          },
+          "login": {
+            "type": "boolean",
+            "description": "True runs the shell with -l/-i semantics; false disables them. Defaults to true."
+          },
+          "max_output_tokens": {
+            "type": "number",
+            "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy."
+          },
+          "prefix_rule": {
+            "type": "array",
+            "description": "Reusable approval prefix for `cmd`, only with `sandbox_permissions: \"require_escalated\"`; for example [\"git\", \"pull\"].",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sandbox_permissions": {
+            "type": "string",
+            "description": "Per-command sandbox override. Defaults to `use_default`; use `require_escalated` for unsandboxed execution.",
+            "enum": [
+              "use_default",
+              "require_escalated"
+            ]
+          },
+          "shell": {
+            "type": "string",
+            "description": "Shell binary to launch. Defaults to the user's default shell."
+          },
+          "tty": {
+            "type": "boolean",
+            "description": "True allocates a PTY for the command; false or omitted uses plain pipes."
+          },
+          "workdir": {
+            "type": "string",
+            "description": "Working directory for the command. Defaults to the turn cwd."
+          },
+          "yield_time_ms": {
+            "type": "number",
+            "description": "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms."
+          }
+        },
+        "required": [
+          "cmd"
+        ],
+        "additionalProperties": false
+      },
+      "exec_declaration": "### `exec_command`\nRuns a command in a PTY, returning output or a session ID for ongoing interaction.\n\nWindows safety rules:\n- Do not compose destructive filesystem commands across shells. Do not enumerate paths in PowerShell and then pass them to `cmd /c`, batch builtins, or another shell for deletion or moving. Use one shell end-to-end, prefer native PowerShell cmdlets such as `Remove-Item` / `Move-Item` with `-LiteralPath`, and avoid string-built shell commands for file operations.\n- Before any recursive delete or move on Windows, verify the resolved absolute target paths stay within the intended workspace or explicitly named target directory. Never issue a recursive delete or move against a computed path if the final target has not been checked.\n- When using `Start-Process` to launch a background helper or service, pass `-WindowStyle Hidden` unless the user explicitly asked for a visible interactive window. Use visible windows only for interactive tools the user needs to see or control.\n\nexec tool declaration:\n```ts\ndeclare const tools: { exec_command(args: {\n  // Shell command to execute.\n  cmd: string;\n  // User-facing approval question for `require_escalated`; omit otherwise.\n  justification?: string;\n  // True runs the shell with -l/-i semantics; false disables them. Defaults to true.\n  login?: boolean;\n  // Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.\n  max_output_tokens?: number;\n  // Reusable approval prefix for `cmd`, only with `sandbox_permissions: \"require_escalated\"`; for example [\"git\", \"pull\"].\n  prefix_rule?: Array<string>;\n  // Per-command sandbox override. Defaults to `use_default`; use `require_escalated` for unsandboxed execution.\n  sandbox_permissions?: \"use_default\" | \"require_escalated\";\n  // Shell binary to launch. Defaults to the user's default shell.\n  shell?: string;\n  // True allocates a PTY for the command; false or omitted uses plain pipes.\n  tty?: boolean;\n  // Working directory for the command. Defaults to the turn cwd.\n  workdir?: string;\n  // Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms.\n  yield_time_ms?: number;\n}): Promise<{\n  // Chunk identifier included when the response reports one.\n  chunk_id?: string;\n  // Process exit code when the command finished during this call.\n  exit_code?: number;\n  // Approximate token count before output truncation.\n  original_token_count?: number;\n  // Command output text, possibly truncated.\n  output: string;\n  // Session identifier to pass to write_stdin when the process is still running.\n  session_id?: number;\n  // Elapsed wall time spent waiting for output in seconds.\n  wall_time_seconds: number;\n}>; };\n```"
+    },
+    "apply_patch": {
+      "type": "custom",
+      "name": "apply_patch",
+      "description": "Core coding and file editing tool. Applies patches to workspace files using the official Codex patch grammar. This is a FREEFORM tool; the raw patch text is passed directly.\n\nSTRICT FORMAT RULES (FAILURE TO FOLLOW CAUSES IMMEDIATE PARSE ERROR):\n1. ALWAYS begin with '*** Begin Patch' and terminate with '*** End Patch'.\n2. In '*** Update File: <path>' blocks:\n   - Must have '@@' before changes.\n   - Unchanged context lines MUST start with a leading space (' '). NEVER leave an empty line without the leading space.\n   - Added lines MUST start with '+'\n   - Removed lines MUST start with '-'\n3. In '*** Add File: <path>' blocks: every single line of content MUST start with '+'.\n4. NEVER use git headers ('diff --git', '--- a/', '+++ b/').\n\nExample to ADD a file:\n*** Begin Patch\n*** Add File: filename.ext\n+line1\n+line2\n*** End Patch\n\nExample to UPDATE a file:\n*** Begin Patch\n*** Update File: filename.ext\n@@\n context line\n-old line\n+new line\n context line\n*** End Patch\n\nExample to DELETE a file:\n*** Begin Patch\n*** Delete File: filename.ext\n*** End Patch",
+      "format": {
+        "type": "grammar",
+        "syntax": "lark",
+        "definition": "start: begin_patch hunk+ end_patch\r\nbegin_patch: \"*** Begin Patch\" LF\r\nend_patch: \"*** End Patch\" LF?\r\n\r\nhunk: add_hunk | delete_hunk | update_hunk\r\nadd_hunk: \"*** Add File: \" filename LF add_line+\r\ndelete_hunk: \"*** Delete File: \" filename LF\r\nupdate_hunk: \"*** Update File: \" filename LF change_move? change?\r\n\r\nfilename: /(.+)/\r\nadd_line: \"+\" /(.*)/ LF -> line\r\n\r\nchange_move: \"*** Move to: \" filename LF\r\nchange: (change_context | change_line)+ eof_line?\r\nchange_context: (\"@@\" | \"@@ \" /(.+)/) LF\r\nchange_line: (\"+\" | \"-\" | \" \") /(.*)/ LF\r\neof_line: \"*** End of File\" LF\r\n\r\n%import common.LF\r\n"
+      },
+      "exec_declaration": "### `apply_patch`\nThe `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.\n\nTo create a file:\n*** Begin Patch\n*** Add File: path/to/file.ext\n+line 1\n+line 2\n*** End Patch\n\nTo edit a file:\n*** Begin Patch\n*** Update File: path/to/file.ext\n@@\n context line\n-removed line\n+added line\n context line\n*** End Patch\n\nTo delete a file:\n*** Begin Patch\n*** Delete File: path/to/file.ext\n*** End Patch\n\nexec tool declaration:\n```ts\ndeclare const tools: { apply_patch(input: string): Promise<unknown>; };\n```"
+    },
+    "write_stdin": {
+      "type": "function",
+      "name": "write_stdin",
+      "description": "Writes characters to an existing unified exec session and returns recent output.\n\nexec tool declaration:\n```ts\ndeclare const tools: { write_stdin(args: {\n  // Bytes to write to stdin. Defaults to empty, which polls without writing.\n  chars?: string;\n  // Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.\n  max_output_tokens?: number;\n  // Identifier of the running unified exec session.\n  session_id: number;\n  // Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.\n  yield_time_ms?: number;\n}): Promise<{\n  // Chunk identifier included when the response reports one.\n  chunk_id?: string;\n  // Process exit code when the command finished during this call.\n  exit_code?: number;\n  // Approximate token count before output truncation.\n  original_token_count?: number;\n  // Command output text, possibly truncated.\n  output: string;\n  // Session identifier to pass to write_stdin when the process is still running.\n  session_id?: number;\n  // Elapsed wall time spent waiting for output in seconds.\n  wall_time_seconds: number;\n}>; };\n```",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "chars": {
+            "type": "string",
+            "description": "Bytes to write to stdin. Defaults to empty, which polls without writing."
+          },
+          "max_output_tokens": {
+            "type": "number",
+            "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy."
+          },
+          "session_id": {
+            "type": "number",
+            "description": "Identifier of the running unified exec session."
+          },
+          "yield_time_ms": {
+            "type": "number",
+            "description": "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default."
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false
+      },
+      "exec_declaration": "### `write_stdin`\nWrites characters to an existing unified exec session and returns recent output.\n\nexec tool declaration:\n```ts\ndeclare const tools: { write_stdin(args: {\n  // Bytes to write to stdin. Defaults to empty, which polls without writing.\n  chars?: string;\n  // Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.\n  max_output_tokens?: number;\n  // Identifier of the running unified exec session.\n  session_id: number;\n  // Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.\n  yield_time_ms?: number;\n}): Promise<{\n  // Chunk identifier included when the response reports one.\n  chunk_id?: string;\n  // Process exit code when the command finished during this call.\n  exit_code?: number;\n  // Approximate token count before output truncation.\n  original_token_count?: number;\n  // Command output text, possibly truncated.\n  output: string;\n  // Session identifier to pass to write_stdin when the process is still running.\n  session_id?: number;\n  // Elapsed wall time spent waiting for output in seconds.\n  wall_time_seconds: number;\n}>; };\n```\n\n## clock\nTools for reading and waiting on time."
+    },
+    "view_image": {
+      "type": "function",
+      "name": "view_image",
+      "description": "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk.\n\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: {\n  // Image detail level. Defaults to `high`; use `original` to preserve exact resolution.\n  detail?: \"high\" | \"original\";\n  // Local filesystem path to an image file.\n  path: string;\n}): Promise<{\n  // Image detail hint returned by view_image. Returns `high` for default resized behavior or `original` when original resolution is preserved.\n  detail: \"high\" | \"original\";\n  // Data URL for the loaded image.\n  image_url: string;\n}>; };\n```",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "Image detail level. Defaults to `high`; use `original` to preserve exact resolution.",
+            "enum": [
+              "high",
+              "original"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "Local filesystem path to an image file."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "exec_declaration": "### `view_image`\nView a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk.\n\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: {\n  // Image detail level. Defaults to `high`; use `original` to preserve exact resolution.\n  detail?: \"high\" | \"original\";\n  // Local filesystem path to an image file.\n  path: string;\n}): Promise<{\n  // Image detail hint returned by view_image. Returns `high` for default resized behavior or `original` when original resolution is preserved.\n  detail: \"high\" | \"original\";\n  // Data URL for the loaded image.\n  image_url: string;\n}>; };\n```"
+    },
+    "web_search": {
+      "type": "function",
+      "name": "web_search",
+      "description": "Searches the live web for current information, technical documentation, APIs, and real-time updates.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The search query string to execute."
+          },
+          "engine": {
+            "type": "string",
+            "description": "Optional search engine preference: auto, duckduckgo, google, bing, or brave. Defaults to auto.",
+            "enum": [
+              "auto",
+              "duckduckgo",
+              "google",
+              "bing",
+              "brave"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "exec_declaration": "### web_search\nSearches the live web for up-to-date documentation and code samples.\n\nexec tool declaration:\n```ts\ndeclare const tools: { web_search(args: {\n  // The search query string to execute.\n  query: string;\n}): Promise<{\n  // Array of search results containing title, url, and snippet.\n  results: Array<{\n    title: string;\n    url: string;\n    snippet: string;\n  }>;\n}>; };\n```"
+    },
+    "web_fetch": {
+      "type": "function",
+      "name": "web_fetch",
+      "description": "Fetches and reads the full content of a webpage or documentation URL, converting it into clean, semantic Markdown. Use this when search snippets are insufficient and complete documentation or code examples are needed.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The target HTTP or HTTPS URL of the webpage to fetch and read."
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Optional maximum number of characters to extract. Defaults to 8000."
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "exec_declaration": "### web_fetch\nFetches and extracts clean Markdown content from a given URL.\n\nexec tool declaration:\n```ts\ndeclare const tools: { web_fetch(args: {\n  // The target HTTP or HTTPS URL of the webpage to fetch and read.\n  url: string;\n  // Optional maximum number of characters to extract. Defaults to 8000.\n  max_chars?: number;\n}): Promise<{\n  ok: boolean;\n  url: string;\n  content: string;\n}>; };\n```"
+    },
+    "clock__curr_time": {
+      "type": "function",
+      "name": "clock__curr_time",
+      "description": "Return the current time in UTC formatted as YYYY-MM-DD HH:MM:SS UTC.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "exec_declaration": "### `clock__curr_time`\nReturn the current time in UTC.\n\nexec tool declaration:\n```ts\ndeclare const tools: { clock__curr_time(args: {}): Promise<{\n  // Current UTC time formatted as YYYY-MM-DD HH:MM:SS UTC.\n  current_time: string;\n}>; };\n```"
+    },
+    "clock__sleep": {
+      "type": "function",
+      "name": "clock__sleep",
+      "description": "Pause execution for a specified duration in milliseconds. The sleep ends early when new input arrives for the active turn. Returns the elapsed wall-clock time.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "duration_ms": {
+            "type": "number",
+            "description": "How long to sleep in milliseconds. Must be between 1 and 43200000."
+          }
+        },
+        "required": [
+          "duration_ms"
+        ],
+        "additionalProperties": false
+      },
+      "exec_declaration": "### `clock__sleep`\nPause execution for a specified duration.\n\nexec tool declaration:\n```ts\ndeclare const tools: { clock__sleep(args: {\n  // How long to sleep in milliseconds.\n  duration_ms: number;\n}): Promise<{\n  // Elapsed sleep duration in milliseconds.\n  elapsed_ms: number;\n}>; };\n```"
+    },
+    "wait": {
+      "type": "function",
+      "name": "wait",
+      "description": "Waits on a yielded background terminal execution cell and returns new output or completion status. Handled natively in the Codex environment.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cell_id": {
+            "type": "string",
+            "description": "Identifier of the running exec cell."
+          },
+          "max_tokens": {
+            "type": "number",
+            "description": "Output token budget for this wait call. Defaults to 10000 tokens."
+          },
+          "terminate": {
+            "type": "boolean",
+            "description": "True stops the running exec cell; false or omitted waits for output."
+          },
+          "yield_time_ms": {
+            "type": "number",
+            "description": "Wait before yielding more output. Defaults to 10000 ms."
+          }
+        },
+        "required": [
+          "cell_id"
+        ],
+        "additionalProperties": false
+      },
+      "exec_declaration": "### `wait`\nWaits on a yielded exec cell and returns new output or completion.\n\nexec tool declaration:\n```ts\ndeclare const tools: { wait(args: {\n  // Identifier of the running exec cell.\n  cell_id: string;\n  // Output token budget for this wait call. Defaults to 10000 tokens.\n  max_tokens?: number;\n  // True stops the running exec cell; false or omitted waits for output.\n  terminate?: boolean;\n  // Wait before yielding more output. Defaults to 10000 ms.\n  yield_time_ms?: number;\n}): Promise<{\n  output: string;\n}>; };\n```"
+    },
+    "update_plan": {
+      "type": "function",
+      "name": "update_plan",
+      "description": "Updates the task plan checklist (TODO tracker) in Default execution mode. Provide an optional explanation and a list of steps with status (`pending`, `in_progress`, `completed`). At most one step can be `in_progress` at a time. Never call in Plan Mode.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "explanation": {
+            "type": "string",
+            "description": "Optional explanation for this plan update."
+          },
+          "plan": {
+            "type": "array",
+            "description": "The list of steps.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "step": {
+                  "type": "string",
+                  "description": "Short imperative description of the step."
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed"
+                  ],
+                  "description": "Step progress status."
+                }
+              },
+              "required": [
+                "step",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "request_user_input": {
+      "type": "function",
+      "name": "request_user_input",
+      "description": "Request user input for one to three short multiple-choice questions and wait for the response (includes automatic free-text Other option). Use for high-impact design choices, tradeoffs, or missing requirements.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "questions": {
+            "type": "array",
+            "description": "Questions to show the user (1 to 3).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable snake_case identifier."
+                },
+                "header": {
+                  "type": "string",
+                  "description": "Short header label (12 or fewer chars)."
+                },
+                "question": {
+                  "type": "string",
+                  "description": "Single-sentence prompt shown to the user."
+                },
+                "options": {
+                  "type": "array",
+                  "description": "2-3 mutually exclusive choices; put recommended option first with \"(Recommended)\".",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "description": "User-facing label (1-5 words)."
+                      },
+                      "description": {
+                        "type": "string",
+                        "description": "One short sentence explaining impact/tradeoff."
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "description"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "header",
+                "question",
+                "options"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "skill_search": {
+      "type": "function",
+      "name": "skill_search",
+      "description": "Dynamically search installed SKILL.md skill bundles (AppData skills, .system skills, and workspace .agents/skills) by skill name ($SkillName) or capability keywords. Returns matching skill names, descriptions, and paths.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Skill name (e.g. 'presentations' or '$pdf') or capability keywords (empty string lists top skills)."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of matching skills to return (default 5)."
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "skill_read": {
+      "type": "function",
+      "name": "skill_read",
+      "description": "Read SKILL.md (or a supporting file inside the skill bundle), optionally filtered by `query` (grep across skill files) or sliced by `start_line`/`end_line`. Large SKILL.md files return an outline + first 120 lines; missing files fail fast with `available_files`.",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "skill": {
+            "type": "string",
+            "description": "Skill name (e.g. 'Presentations' or 'skill-creator') or full SKILL.md path returned by skill_search."
+          },
+          "file": {
+            "type": "string",
+            "description": "Optional relative path inside the skill directory (e.g. 'references/implementation.md'). Defaults to SKILL.md."
+          },
+          "query": {
+            "type": "string",
+            "description": "Optional keyword or regex filter to grep across SKILL.md and supporting text/markdown files instead of reading full files."
+          },
+          "start_line": {
+            "type": "integer",
+            "description": "Optional 1-indexed start line for reading a targeted slice."
+          },
+          "end_line": {
+            "type": "integer",
+            "description": "Optional 1-indexed end line (inclusive) for reading a targeted slice."
+          }
+        },
+        "required": [
+          "skill"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "collaboration__spawn_agent": {
+      "type": "function",
+      "name": "collaboration__spawn_agent",
+      "description": "\n        Available model overrides (optional; inherited parent model is preferred):\n- `gpt-6.1-sol`: Latest workhorse model for coding and everyday work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\n- `gpt-6-astra`: Frontier intelligence for the most demanding work. Reasoning efforts: low, medium (default), high, xhigh, max, ultra. Service tiers: priority.\n- `gpt-6-sol`: Previous generation workhorse model. Reasoning efforts: low, medium (default), high, xhigh, max, ultra. Service tiers: priority.\n- `gpt-6-luna`: Fast and affordable model for easier tasks. Reasoning efforts: low, medium (default), high, xhigh, max. Service tiers: priority.\n- `gpt-5.6-sol`: Older generation workhorse model. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\n        Spawns an agent to work on the specified task. If your current task is `/root/task1` and you spawn_agent with task_name \"task_3\" the agent will have canonical task name `/root/task1/task_3`.\nYou are then able to refer to this agent as `task_3` or `/root/task1/task_3` interchangeably. However an agent `/root/task2/task_3` would only be able to communicate with this agent via its canonical name `/root/task1/task_3`.\nThe spawned agent will have the same tools as you and the ability to spawn its own subagents.\n\nIt will be able to send you and other running agents messages, and its final answer will be provided to you when it finishes.\nThe new agent's canonical task name will be provided to it along with the message.\n\nPrefer `fork_turns=\"none\"` with clear, self-contained task descriptions to keep the subagent context window lean, fast, and unbloated.",
+      "namespace": "collaboration",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "fork_turns": {
+            "type": "string",
+            "description": "Parent history to inherit. Defaults to `none` for clean context isolation. Only `none` (recommended) and `all` are supported."
+          },
+          "message": {
+            "type": "string",
+            "description": "Initial plain-text task for the new agent.",
+            "encrypted": true
+          },
+          "model": {
+            "type": "string",
+            "description": "Model override for the new agent. Omit unless an explicit override is needed."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "description": "Reasoning effort override for the new agent. Omit to inherit the parent effort."
+          },
+          "task_name": {
+            "type": "string",
+            "description": "Task name for the new agent. Use lowercase letters, digits, and underscores."
+          }
+        },
+        "required": [
+          "task_name",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "collaboration__send_message": {
+      "type": "function",
+      "name": "collaboration__send_message",
+      "description": "Send a message to an existing agent. The message will be delivered promptly. Does not trigger a new turn.",
+      "namespace": "collaboration",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message text to queue on the target agent.",
+            "encrypted": true
+          },
+          "target": {
+            "type": "string",
+            "description": "Relative or canonical task name to message (from spawn_agent)."
+          }
+        },
+        "required": [
+          "target",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "collaboration__wait_agent": {
+      "type": "function",
+      "name": "collaboration__wait_agent",
+      "description": "Wait for a mailbox update from any live agent, including queued messages and final-status notifications. The wait also ends early when new user input is steered into the active turn. Does not return the content; returns either a summary of which agents have updates (if any), an interruption summary for steered input, or a timeout summary if no activity arrives before the deadline.",
+      "namespace": "collaboration",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "timeout_ms": {
+            "type": "number",
+            "description": "Timeout in milliseconds. Defaults to 30000, min 10000, max 3600000."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "collaboration__list_agents": {
+      "type": "function",
+      "name": "collaboration__list_agents",
+      "description": "List live agents in the current root thread tree. Optionally filter by task-path prefix.",
+      "namespace": "collaboration",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path_prefix": {
+            "type": "string",
+            "description": "Task-path prefix filter without a trailing slash. Omit to list all live agents."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "collaboration__followup_task": {
+      "type": "function",
+      "name": "collaboration__followup_task",
+      "description": "Send a follow-up task to an existing non-root target agent and trigger a turn if it is idle. If the target is already running, deliver the task promptly at message boundaries while sampling, or after the pending tool call completes.",
+      "namespace": "collaboration",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Message text to send to the target agent.",
+            "encrypted": true
+          },
+          "target": {
+            "type": "string",
+            "description": "Agent id or canonical task name to send a follow-up task to (from spawn_agent)."
+          }
+        },
+        "required": [
+          "target",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "collaboration__interrupt_agent": {
+      "type": "function",
+      "name": "collaboration__interrupt_agent",
+      "description": "Interrupt an agent's current turn, if any, and return its previous status. The agent remains available for messages and follow-up tasks.",
+      "namespace": "collaboration",
+      "strict": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Agent id or canonical task name to interrupt (from spawn_agent)."
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

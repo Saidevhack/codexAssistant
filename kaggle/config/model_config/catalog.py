@@ -30,18 +30,21 @@ def get_active_username() -> str:
     return active.username if active else ""
 
 
-def get_qwen36_35b() -> ModelProfile:
-    """Qwen-3.6-35B: Multimodal with vision projector (Dual Slot, 86k each)."""
+def get_qwen36_35b(slots: int = 1) -> ModelProfile:
+    """Qwen-3.6-35B: Multimodal with vision projector (Single Slot 131k or Dual Slot 64k)."""
     user = get_active_username()
     user_fallback = [f"{user}/qwen36-35b-a3b-q4km"] if user else []
 
+    is_single = (slots == 1)
+    disp = "Qwen-3.6-35B (Vision / Multimodal - 1 Slot x 131k)" if is_single else "Qwen-3.6-35B (Vision / Multimodal - 2 Slots x 64k)"
+
     return ModelProfile(
         id="qwen36-35b",
-        display_name="Qwen-3.6-35B (Vision / Multimodal - 2 Slots x 86k)",
+        display_name=disp,
         filename="qwen36-35b-a3b-q4km.gguf",
         has_vision=True,
-        context_size=172000,
-        parallel_slots=2,
+        context_size=131072,
+        parallel_slots=slots,
         weight_size_gb=21.5,
         quantization="Q4_K_M",
         gpu_target="NVIDIA Tesla T4 x2",
@@ -63,7 +66,7 @@ def get_qwen36_35b() -> ModelProfile:
             model_id="qwen36-35b",
             gguf_source_repo="saitejavenkatavinay/qwen36-35b-a3b-q4km",
             gguf_filename="Qwen3.6-35B-A3B-Q4_K_M.gguf",
-            context_length=86000,
+            context_length=131072,
             projector_filename="mmproj-qwen36-35b-f16.gguf",
             projector_source_repo="saitejavenkatavinay/qwen36-35b-mmproj",
             capabilities=ModelCapabilities(
@@ -74,6 +77,16 @@ def get_qwen36_35b() -> ModelProfile:
             ),
         ),
     )
+
+
+def get_qwen36_35b_1slot() -> ModelProfile:
+    """Qwen-3.6-35B Single-Slot (Big Context Window: 131k / 1 Slot)."""
+    return get_qwen36_35b(slots=1)
+
+
+def get_qwen36_35b_2slot() -> ModelProfile:
+    """Qwen-3.6-35B Dual-Slot (64k Context per Slot / 2 Slots = 128k Total)."""
+    return get_qwen36_35b(slots=2)
 
 
 def get_qwen38_27b_1slot() -> ModelProfile:
@@ -179,22 +192,28 @@ class ModelCatalog:
     @classmethod
     def list_models(cls) -> List[ModelProfile]:
         return [
-            get_qwen36_35b(),
+            get_qwen36_35b_1slot(),
+            get_qwen36_35b_2slot(),
             get_qwen38_27b_1slot(),
             get_qwen38_27b_2slot(),
         ]
 
     @classmethod
     def get_default(cls) -> ModelProfile:
-        return get_qwen38_27b_2slot()
+        return get_qwen36_35b_1slot()
 
     @classmethod
     def get_by_id(cls, model_id: str) -> Optional[ModelProfile]:
         norm = model_id.strip().lower().replace("_", "-").replace(".", "")
-        # Specific match for 1-slot requests
+        # Specific match for Qwen 3.6 1-slot vs 2-slot
+        if norm in ("qwen36-35b-1slot", "qwen36-1slot", "qwen-36-1slot", "36-1slot", "qwen36-35b", "qwen36"):
+            return get_qwen36_35b_1slot()
+        if norm in ("qwen36-35b-2slot", "qwen36-2slot", "qwen-36-2slot", "36-2slot"):
+            return get_qwen36_35b_2slot()
+        # Specific match for Qwen 3.8 1-slot requests
         if norm in ("qwen38-27b-1slot", "qwen38-1slot", "qwen-38-1slot", "1slot", "single-slot", "big-context"):
             return get_qwen38_27b_1slot()
-        # Specific match for 2-slot requests
+        # Specific match for Qwen 3.8 2-slot requests
         if norm in ("qwen38-27b-2slot", "qwen38-2slot", "qwen-38-2slot", "2slot", "dual-slot", "86k"):
             return get_qwen38_27b_2slot()
         # Generic match across registered models

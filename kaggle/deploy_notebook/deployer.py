@@ -399,34 +399,44 @@ if __name__ == "__main__":
 
         # 6.4 Subtask 5: Verify Concurrent Single-Slot Overload Guard (HTTP 429 Retry-After)
         print("\\n[Phase 6.2] Verifying Subtask 5 Single-Slot Scheduler Overload Guard...", flush=True)
-        # Test concurrent queueing and 429 overload rejection using background thread
+        # Test concurrent queueing and 429 overload rejection using background threads
         acquire_ok_1, _ = GLOBAL_SCHEDULER.acquire("slot-test-holder")
         if acquire_ok_1:
+            queued_threads = []
+            queued_thread_res = []
             try:
-                queued_thread_res = []
-                def _queued_worker():
-                    queued_thread_res.append(GLOBAL_SCHEDULER.acquire("slot-test-queued"))
+                max_q = getattr(GLOBAL_SCHEDULER, "_max_queue", 1)
+                def _queued_worker(idx):
+                    req_id = f"slot-test-queued-{idx}"
+                    res = GLOBAL_SCHEDULER.acquire(req_id)
+                    queued_thread_res.append((idx, res))
+                    if res[0]:
+                        GLOBAL_SCHEDULER.release(req_id)
 
-                q_thread = threading.Thread(target=_queued_worker)
-                q_thread.start()
-                time.sleep(0.1)  # Let thread enter waiting queue
+                for q_i in range(max_q):
+                    qt = threading.Thread(target=_queued_worker, args=(q_i,))
+                    qt.start()
+                    queued_threads.append(qt)
+                time.sleep(0.15)  # Let threads enter waiting queue
 
-                # Third concurrent caller attempts while queue is at capacity (max_queue=1) -> QUEUE_FULL immediately
+                # Next concurrent caller attempts while queue is at capacity (GLOBAL_SCHEDULER._max_queue) -> QUEUE_FULL immediately
                 acquire_ok_3, fail_reason = GLOBAL_SCHEDULER.acquire("slot-test-overflow")
                 if not acquire_ok_3 and fail_reason == "QUEUE_FULL":
                     print("  [Single-Slot Scheduler Verified] Atomic queue capacity enforced: concurrent overflow rejected immediately with QUEUE_FULL (HTTP 429).", flush=True)
                 else:
                     print(f"  [Single-Slot Scheduler Note] Result: ok3={acquire_ok_3}, reason={fail_reason}", flush=True)
 
-                # Release holder -> queued worker should acquire
+                # Release holder -> queued workers acquire and immediately self-release sequentially
                 GLOBAL_SCHEDULER.release("slot-test-holder")
-                q_thread.join(timeout=2.0)
-                if queued_thread_res and queued_thread_res[0][0]:
+                for qt in queued_threads:
+                    qt.join(timeout=2.0)
+                if queued_thread_res and any(r[1][0] for r in queued_thread_res):
                     print("  [Single-Slot Scheduler Verified] Queued caller acquired slot cleanly upon holder completion.", flush=True)
-                    GLOBAL_SCHEDULER.release("slot-test-queued")
                     print("  [Single-Slot Scheduler Verified] Queue drained and slot restored to idle.", flush=True)
             except Exception as se:
                 GLOBAL_SCHEDULER.release("slot-test-holder")
+                for qt in queued_threads:
+                    qt.join(timeout=1.0)
                 print(f"  [Single-Slot Scheduler Exception] {se}", flush=True)
 
         # 6.5 Subtask 5: Verify Lossless Tool-Call Argument Transport
@@ -455,26 +465,53 @@ if __name__ == "__main__":
         print(f"  [Phase 6.1 Note] Gateway probe exception: {e}", flush=True)
 
     # 7. Start Cloudflare Tunnel
-
+    print("\\n[Phase 7] Starting Cloudflare Tunnel...", flush=True)
     cf_bin = shutil.which("cloudflared")
     if not cf_bin:
-        subprocess.run(["wget", "-q", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "-O", "/tmp/cloudflared"], check=False)
-        subprocess.run(["chmod", "+x", "/tmp/cloudflared"], check=False)
-        cf_bin = "/tmp/cloudflared"
+        print("  [Tunnel] Downloading cloudflared binary...", flush=True)
+        try:
+            dl_res = subprocess.run(
+                ["wget", "-q", "--connect-timeout=15", "--read-timeout=30", "--tries=2",
+                 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+                 "-O", "/tmp/cloudflared"],
+                timeout=60,
+                check=False,
+            )
+            if dl_res.returncode != 0 or not Path("/tmp/cloudflared").exists() or Path("/tmp/cloudflared").stat().st_size == 0:
+                print(f"  [Tunnel ERROR] Failed to download cloudflared (rc={dl_res.returncode}).", flush=True)
+            else:
+                subprocess.run(["chmod", "+x", "/tmp/cloudflared"], check=False)
+                cf_bin = "/tmp/cloudflared"
+        except Exception as dl_err:
+            print(f"  [Tunnel ERROR] cloudflared download timed out or failed: {dl_err}", flush=True)
 
-    # Cloudflare exposes the AUTHENTICATED GATEWAY (Port 4000), NEVER unauthenticated 8080!
-    tunnel_proc = subprocess.Popen([cf_bin, "tunnel", "--url", "http://127.0.0.1:4000"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    def stream_tunnel():
-        for line in iter(tunnel_proc.stdout.readline, ""):
-            match = re.search(r"https://[a-zA-Z0-9-]+\\.[t]rycloudflare\\.[c]om", line)
-            if match:
-                url = match.group(0)
-                print("\\n" + "=" * 60, flush=True)
-                print(f"AUTHENTICATED TUNNEL LIVE: {url}", flush=True)
-                print(f"REMOTE_TUNNEL_URL={url}", flush=True)
-                print("=" * 60 + "\\n", flush=True)
-                break
-    threading.Thread(target=stream_tunnel, daemon=True).start()
+    if cf_bin:
+        # Cloudflare exposes the AUTHENTICATED GATEWAY (Port 4000), NEVER unauthenticated 8080!
+        def stream_tunnel_loop():
+            for attempt in range(1, 11):
+                print(f"  [Tunnel] Provisioning Cloudflare Tunnel (attempt {attempt}/10)...", flush=True)
+                proc = subprocess.Popen([cf_bin, "tunnel", "--url", "http://127.0.0.1:4000"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                printed_url = False
+                for line in iter(proc.stdout.readline, ""):
+                    match = re.search(r"https://[a-zA-Z0-9-]+\\.[t]rycloudflare\\.[c]om", line)
+                    if match and not printed_url:
+                        printed_url = True
+                        url = match.group(0)
+                        print("\\n" + "=" * 60, flush=True)
+                        print(f"AUTHENTICATED TUNNEL LIVE: {url}", flush=True)
+                        print(f"REMOTE_TUNNEL_URL={url}", flush=True)
+                        print("=" * 60 + "\\n", flush=True)
+                    elif not printed_url and ("ERR" in line or "failed" in line.lower() or "error" in line.lower()):
+                        print(f"  [cloudflared] {line.strip()}", flush=True)
+                proc.poll()
+                if printed_url and proc.returncode is None:
+                    proc.wait()
+                    break
+                backoff_sec = min(attempt * 5, 30)
+                print(f"  [Tunnel WARN] cloudflared exited (rc={proc.returncode}). Retrying in {backoff_sec}s...", flush=True)
+                time.sleep(backoff_sec)
+
+        threading.Thread(target=stream_tunnel_loop, daemon=True).start()
 
     # Keep alive while server_proc is running
     server_proc.wait()
@@ -542,20 +579,20 @@ def run_deployment_wizard() -> None:
                 print("\n" + "-" * 55)
                 print("         Select Qwen 3.6 Deployment Profile")
                 print("-" * 55)
-                print("  [1] Single-Slot Deep Context (115,000 tokens / 1 Slot)")
-                print("      - Parallel: 1 slot | Ultra-long sessions | Auto-compact at ~100k")
-                print("  [2] Dual-Slot Parallel Agent (64,000 tokens / 2 Slots)")
-                print("      - Parallel: 2 slots (32k each) | Main Agent + Subagent concurrent")
+                print("  [1] Single-Slot Deep Context (131,072 tokens / 1 Slot)")
+                print("      - Parallel: 1 slot | Ultra-long sessions | Auto-compact at ~115k")
+                print("  [2] Dual-Slot Parallel Agent (131,072 tokens / 2 Slots)")
+                print("      - Parallel: 2 slots (65,536 each) | Main Agent + Subagent concurrent")
                 slot_choice = input("\nSelect profile [1-2, default 2]: ").strip()
 
                 if slot_choice == "1":
                     selected.parallel_slots = 1
-                    selected.context_size = 115000
-                    print("Selected Profile: Single-Slot (115,000 Context / 1 Slot)")
+                    selected.context_size = 131072
+                    print("Selected Profile: Single-Slot (131,072 Context / 1 Slot)")
                 else:
                     selected.parallel_slots = 2
-                    selected.context_size = 64000
-                    print("Selected Profile: Dual-Slot (64,000 Context / 2 Slots)")
+                    selected.context_size = 131072
+                    print("Selected Profile: Dual-Slot (131,072 Context / 2 Slots @ 65,536 each)")
 
             ok, msg = push_worker_to_kaggle(selected.id, override_model=selected)
             if ok:
@@ -576,6 +613,12 @@ def main() -> None:
         help="Target model ID to bundle and deploy (e.g. qwen36-35b, qwen38-27b)",
     )
     parser.add_argument(
+        "--slots",
+        type=int,
+        default=None,
+        help="Number of slots (1 for Single-Slot 131k context, 2 for Dual-Slot 64k)",
+    )
+    parser.add_argument(
         "--bundle-only",
         action="store_true",
         help="Only bundle worker.py and kernel-metadata.json without pushing to Kaggle",
@@ -588,13 +631,19 @@ def main() -> None:
             valid_ids = [m.id for m in ModelCatalog.list_models()]
             print(f"[ERROR] Invalid model ID '{args.model_id}'. Supported models: {', '.join(valid_ids)}")
             sys.exit(1)
+        if args.slots:
+            target.parallel_slots = args.slots
+            if args.slots == 1:
+                target.display_name = f"{target.id} (Single-Slot 131k)"
+            elif args.slots == 2:
+                target.display_name = f"{target.id} (Dual-Slot 64k)"
         if args.bundle_only:
             deploy_dir = Path(__file__).resolve().parent
             bundle_worker_script(target, deploy_dir)
             generate_kernel_metadata(target, code_file="worker.py", output_dir=deploy_dir)
             print(f"[SUCCESS] Bundled worker.py and kernel-metadata.json for {target.id}")
         else:
-            ok, msg = push_worker_to_kaggle(target.id)
+            ok, msg = push_worker_to_kaggle(target.id, override_model=target)
             if not ok:
                 sys.exit(1)
     else:

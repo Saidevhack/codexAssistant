@@ -138,10 +138,16 @@ def resolve_vision_projector(
         return False, None, "No mmproj vision projector file found. Dropping to text-only mode."
 
     m_stem = model_path.stem.lower()
+    mmproj_slug = profile.mmproj_source.split("/")[-1].lower() if profile.mmproj_source else ""
     for cand in candidates:
         c_name = cand.name.lower()
+        c_parent = cand.parent.name.lower()
         if profile.mmproj_filename and c_name == profile.mmproj_filename.lower():
             return True, cand, f"Verified compatible vision projector: {cand.name}"
+        if mmproj_slug and mmproj_slug in c_parent:
+            return True, cand, f"Verified compatible vision projector (dataset {cand.parent.name}): {cand.name}"
+        if cand.parent == model_path.parent:
+            return True, cand, f"Verified compatible vision projector (co-located): {cand.name}"
         if "27b" in profile.id or "27b" in m_stem:
             if "27b" in c_name:
                 return True, cand, f"Verified compatible vision projector: {cand.name}"

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -31,8 +32,17 @@ from codex.probe import run_launch_probe
 from codex.proxy.handler import CodexProxyHandler, ThreadingHTTPServer, get_active_model_id
 
 
+def _is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
+    """Fast socket probe to avoid spawning PowerShell when the port is already free."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.15)
+        return sock.connect_ex((host, port)) == 0
+
+
 def free_port(port: int = 8000) -> None:
     """Terminate any stale processes occupying the proxy port so fresh proxy is guaranteed."""
+    if not _is_port_in_use(port):
+        return
     if sys.platform == "win32":
         try:
             ps_script = (
@@ -76,15 +86,17 @@ def cleanup_stale_daemons() -> None:
     """Terminate orphan background app-server daemons that cause input lag & key repetition."""
     appdata = get_appdata_dir()
     daemon_dir = appdata / "app-server-daemon"
+    had_daemon_files = False
     if daemon_dir.exists():
         for fname in ("daemon.lock", "daemon.pid", "daemon-updater.pid", "daemon-updater.pid.lock"):
             p = daemon_dir / fname
             if p.exists():
+                had_daemon_files = True
                 try:
                     p.unlink()
                 except Exception:
                     pass
-    if sys.platform == "win32":
+    if had_daemon_files and sys.platform == "win32":
         try:
             subprocess.run(
                 ["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'app-server' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
@@ -98,22 +110,34 @@ def cleanup_stale_daemons() -> None:
 
 def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
     """Run the complete CodexAssistant session with in-process proxy lifecycle."""
+    verbose = any(a in ("-v", "--verbose") for a in extra_args)
+    cli_extra_args = [a for a in extra_args if a not in ("-v", "--verbose")]
+
+    def log(msg: str) -> None:
+        if verbose:
+            print(msg)
+
     # 0. Clean stale background daemons to avoid keyboard input stutter
     cleanup_stale_daemons()
 
-    # 1. Run live health probe & auto-sync config
-    run_launch_probe()
+    # Silence noisy background HTTP client logs from leaking into Codex TUI terminal
+    import logging
+    for logger_name in ("httpx", "httpcore", "urllib3", "codex.proxy.web_search"):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
+
+    # 1. Run live health probe & auto-sync config (quiet by default to avoid CLI terminal pollution)
+    run_launch_probe(quiet=not verbose)
 
     port = int(os.environ.get("CODEX_PROXY_PORT", os.environ.get("LOCAL_API_PORT", 8000)))
     active_model = get_active_model_id()
 
     # 2. Start the local proxy route
-    print(f"[*] Opening local proxy route on port {port}...")
+    log(f"[*] Opening local proxy route on port {port}...")
     try:
         server = start_in_process_proxy(port=port)
-        print(f"[+] Proxy route is live: http://127.0.0.1:{port}/v1")
+        log(f"[+] Proxy route is live: http://127.0.0.1:{port}/v1")
     except OSError as e:
-        print(f"[!] Warning: Port {port} binding issue: {e}")
+        log(f"[!] Warning: Port {port} binding issue: {e}")
         server = None
 
     # 3. Configure environment variables for official Codex CLI
@@ -141,10 +165,6 @@ def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
         pass
     codex_bin = find_codex_binary()
 
-    from codex.proxy.thinking_state import get_thinking_enabled, get_reasoning_effort
-    think_on = get_thinking_enabled()
-    active_effort = get_reasoning_effort() if think_on else "none"
-
     # Explicitly lock configuration to our assistant-gpu-proxy and active model,
     # preventing any parent ~/.codex/config.toml from overriding the model provider.
     # Note: We do NOT pass model_reasoning_effort via -c so it dynamically tracks
@@ -153,23 +173,32 @@ def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
         codex_bin,
         "-C", work_dir,
         "--no-daemon",
-        "-c", 'model="gpt-4o"',
+        "-c", 'model="gpt-5.5"',
         "-c", 'model_provider="assistant-gpu-proxy"',
         "-c", f'model_providers.assistant-gpu-proxy.base_url="http://127.0.0.1:{port}/v1"',
         "-c", 'model_providers.assistant-gpu-proxy.wire_api="responses"',
+        "--enable", "multi_agent_v2",
+        "--enable", "subagent_thread_environments",
+        "--enable", "runtime_agent_instances",
+        "-c", "agents.enabled=true",
     ]
 
-    has_model_flag = any(a in ("-m", "--model") for a in extra_args)
+    has_model_flag = any(a in ("-m", "--model") for a in cli_extra_args)
     if not has_model_flag:
-        cmd_args.extend(["-m", "gpt-4o"])
+        cmd_args.extend(["-m", "gpt-5.5"])
 
-    has_sandbox_flag = any(a in ("-s", "--sandbox") for a in extra_args)
+    has_sandbox_flag = any(a in ("-s", "--sandbox") for a in cli_extra_args)
     if not has_sandbox_flag:
         cmd_args.extend(["--sandbox", "danger-full-access"])
 
-    cmd_args.extend(extra_args)
+    has_search_flag = any(a == "--search" for a in cli_extra_args)
+    if not has_search_flag:
+        cmd_args.append("--search")
+    cmd_args.extend(["-c", "tools.web_search=true"])
 
-    print(f"Launching Codex CLI ({active_model}) in: {work_dir}\n")
+    cmd_args.extend(cli_extra_args)
+
+    log(f"Launching Codex CLI [{active_model} GPU via gpt-5.5 client profile] in: {work_dir}\n")
 
     exit_code = 0
     try:
@@ -183,15 +212,16 @@ def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
         exit_code = 1
     finally:
         # 5. Clean shutdown: automatically close proxy route & background processes
-        print("\n[*] Closing local proxy route...")
+        log("\n[*] Stopping background proxy server and freeing port...")
         if server is not None:
             try:
                 server.shutdown()
                 server.server_close()
             except Exception:
                 pass
+        free_port(port)
         cleanup_stale_daemons()
-        print("[+] Proxy route closed cleanly.")
+        log(f"[+] Proxy port ({port}) stopped and freed cleanly.")
 
     return exit_code
 

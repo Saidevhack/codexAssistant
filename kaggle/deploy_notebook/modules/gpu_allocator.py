@@ -7,6 +7,7 @@ Enforces strict 1-2 GB headroom per GPU. Fails startup if resource admission fai
 from __future__ import annotations
 
 import math
+import os
 from typing import Dict, List, Optional, Tuple
 
 try:
@@ -59,7 +60,12 @@ def estimate_hybrid_memory_footprint(
     Returns:
         (total_kv_and_state_mib, token_kv_cache_mib, deltanet_state_mib, status_note)
     """
-    bytes_per_elem = 1.0625 if cache_type == "q8_0" else 2.0
+    if cache_type == "q4_0":
+        bytes_per_elem = 0.5625
+    elif cache_type == "q8_0":
+        bytes_per_elem = 1.0625
+    else:
+        bytes_per_elem = 2.0
     # Full-attention token-indexed KV cache
     token_kv_bytes = 2 * n_full_attn_layers * n_kv_heads * head_dim * context_tokens * bytes_per_elem
     token_kv_cache_mib = token_kv_bytes / (1024 * 1024)
@@ -103,7 +109,12 @@ def estimate_kv_cache_mib(
         )
         return total
 
-    bytes_per_elem = 1.0625 if cache_type == "q8_0" else 2.0
+    if cache_type == "q4_0":
+        bytes_per_elem = 0.5625
+    elif cache_type == "q8_0":
+        bytes_per_elem = 1.0625
+    else:
+        bytes_per_elem = 2.0
     total_bytes = 2 * n_layers * n_kv_heads * head_dim * context_tokens * bytes_per_elem
     return total_bytes / (1024 * 1024)
 
@@ -139,7 +150,7 @@ def check_resource_admission(
         n_deltanet_layers=48 if n_layers == 64 else 0,
         n_kv_heads=getattr(profile, "n_kv_heads", 4),
         head_dim=getattr(profile, "head_dim", 256),
-        cache_type="q8_0",
+        cache_type=os.getenv("LLAMA_CACHE_TYPE_K", "q4_0"),
         deltanet_recurrent_mib=profile.extra_metadata.get("deltanet_recurrent_mib", None),
     )
     vision_buffer_mib = 1024.0 if has_vision_active else 0.0

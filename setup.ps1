@@ -150,11 +150,41 @@ if (Test-Path $ConfigSource) {
     } else {
         Write-Host "[*] Preserved existing isolated config.toml in $AppDataRoot" -ForegroundColor DarkGray
     }
+    # Enforce 65,536 context limits in isolated profile
+    try {
+        $cfgContent = Get-Content $ConfigDest -Raw
+        $updated = $false
+        if ($cfgContent -match "model_context_window\s*=\s*\d+") {
+            $cfgContent = $cfgContent -replace "model_context_window\s*=\s*\d+", "model_context_window = 65536"
+            $updated = $true
+        } else {
+            $cfgContent = "model_context_window = 65536`r`n" + $cfgContent
+            $updated = $true
+        }
+        if ($cfgContent -match "model_auto_compact_token_limit\s*=\s*\d+") {
+            $cfgContent = $cfgContent -replace "model_auto_compact_token_limit\s*=\s*\d+", "model_auto_compact_token_limit = 57671"
+            $updated = $true
+        } else {
+            $cfgContent = "model_auto_compact_token_limit = 57671`r`n" + $cfgContent
+            $updated = $true
+        }
+        if ($updated) {
+            Set-Content -Path $ConfigDest -Value $cfgContent -Force
+            Write-Host "[+] Enforced 65,536 token context window in $ConfigDest" -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "[!] Warning: Could not update context window in config.toml: $_" -ForegroundColor Yellow
+    }
 }
 
 if (Test-Path $InstructionsSource) {
     Copy-Item $InstructionsSource $InstructionsDest -Force
     Write-Host "[+] Synced authoritative instructions.md into $AppDataRoot" -ForegroundColor Green
+    $CodexInstructions = Join-Path $env:USERPROFILE ".codex\instructions.md"
+    if (Test-Path (Join-Path $env:USERPROFILE ".codex")) {
+        Copy-Item $InstructionsSource $CodexInstructions -Force
+        Write-Host "[+] Synced authoritative instructions.md into ~/.codex" -ForegroundColor Green
+    }
 }
 
 # Sync environment skills from ~/.codex/skills if available
@@ -216,7 +246,10 @@ param(
 )
 
 `$AssistantRoot = "$ScriptDir"
-`$Launcher = Join-Path `$AssistantRoot "start.bat"
+`$Launcher = Join-Path `$AssistantRoot "start.ps1"
+if (-not (Test-Path `$Launcher)) {
+    `$Launcher = Join-Path `$AssistantRoot "start.bat"
+}
 
 if (-not (Test-Path `$Launcher)) {
     Write-Error "CodexAssistant launcher not found at: `$Launcher"
@@ -224,7 +257,11 @@ if (-not (Test-Path `$Launcher)) {
 }
 
 `$env:CALLER_DIR = (Get-Location).Path
-& cmd.exe /c "`$Launcher" @ScriptArgs
+if (`$Launcher.EndsWith(".ps1")) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "`$Launcher" @ScriptArgs
+} else {
+    & cmd.exe /c "`$Launcher" @ScriptArgs
+}
 "@
 
 try {

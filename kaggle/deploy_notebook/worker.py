@@ -11,7 +11,7 @@ if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(line_buffering=Tru
 if hasattr(sys.stderr, 'reconfigure'): sys.stderr.reconfigure(line_buffering=True)
 
 # Target Model ID deployed: qwen36-35b
-DEPLOYED_MODEL_JSON = '''{"id": "qwen36-35b", "display_name": "Qwen-3.6-35B (Vision / Multimodal - 2 Slots x 86k)", "filename": "qwen36-35b-a3b-q4km.gguf", "has_vision": true, "context_size": 172000, "parallel_slots": 2, "weight_size_gb": 21.5, "quantization": "Q4_K_M", "gpu_target": "NVIDIA Tesla T4 x2", "split_mode": "LAYER", "use_mmap": true, "preserve_reasoning": true, "n_layers": 64, "n_kv_heads": 8, "head_dim": 128, "model_source": "", "dataset_source": "saitejavenkatavinay/qwen36-35b-a3b-q4km", "fallback_sources": ["rohitvijayadapa/qwen36-35b-a3b-q4km", "saitejavenkatavinay/qwen36-35b-a3b-q4km"], "filename_patterns": ["Qwen3.6-35B-A3B-Q4_K_M.gguf", "qwen36-35b-a3b-q4km.gguf", "*qwen*36*35b*q4_k_m*.gguf", "*Qwen3.6*35B*Q4_K_M*.gguf"], "mmproj_source": "saitejavenkatavinay/qwen36-35b-mmproj", "mmproj_filename": "mmproj-qwen36-35b-f16.gguf", "extra_metadata": {}, "manifest": {"model_id": "qwen36-35b", "gguf_source_repo": "saitejavenkatavinay/qwen36-35b-a3b-q4km", "gguf_filename": "Qwen3.6-35B-A3B-Q4_K_M.gguf", "gguf_file_size_bytes": 0, "architecture": null, "n_layers": null, "context_length": 86000, "auxiliary_layer_status": "UNVERIFIED_AUXILIARY_LAYER", "auxiliary_tensors": [], "mtp_policy": "disabled_initially", "projector_filename": "mmproj-qwen36-35b-f16.gguf", "capabilities": {"text": "VERIFIED_BASIC", "vision_simple": "VERIFIED_BASIC", "vision_complex": "UNVERIFIED", "tool_calling": "VERIFIED_BASIC"}}}'''
+DEPLOYED_MODEL_JSON = '''{"id": "qwen36-35b", "display_name": "Qwen-3.6-35B (Vision / Multimodal - 1 Slot x 131k)", "filename": "qwen36-35b-a3b-q4km.gguf", "has_vision": true, "context_size": 131072, "parallel_slots": 1, "weight_size_gb": 21.5, "quantization": "Q4_K_M", "gpu_target": "NVIDIA Tesla T4 x2", "split_mode": "LAYER", "use_mmap": true, "preserve_reasoning": true, "n_layers": 64, "n_kv_heads": 8, "head_dim": 128, "model_source": "", "dataset_source": "saitejavenkatavinay/qwen36-35b-a3b-q4km", "fallback_sources": ["rohitvijayadapa/qwen36-35b-a3b-q4km", "saitejavenkatavinay/qwen36-35b-a3b-q4km"], "filename_patterns": ["Qwen3.6-35B-A3B-Q4_K_M.gguf", "qwen36-35b-a3b-q4km.gguf", "*qwen*36*35b*q4_k_m*.gguf", "*Qwen3.6*35B*Q4_K_M*.gguf"], "mmproj_source": "saitejavenkatavinay/qwen36-35b-mmproj", "mmproj_filename": "mmproj-qwen36-35b-f16.gguf", "extra_metadata": {}, "manifest": {"model_id": "qwen36-35b", "gguf_source_repo": "saitejavenkatavinay/qwen36-35b-a3b-q4km", "gguf_filename": "Qwen3.6-35B-A3B-Q4_K_M.gguf", "gguf_file_size_bytes": 0, "architecture": null, "n_layers": null, "context_length": 131072, "auxiliary_layer_status": "UNVERIFIED_AUXILIARY_LAYER", "auxiliary_tensors": [], "mtp_policy": "disabled_initially", "projector_filename": "mmproj-qwen36-35b-f16.gguf", "capabilities": {"text": "VERIFIED_BASIC", "vision_simple": "VERIFIED_BASIC", "vision_complex": "UNVERIFIED", "tool_calling": "VERIFIED_BASIC"}}}'''
 
 # Bundled Froggeric Fixed Chat Template for Qwen 3.6 (Lossless Tool-Calling & Reasoning C++ Compatibility)
 _QWEN36_FIXED_TEMPLATE = "{%- set template_version = \"qwen3.8-froggeric-v22.5\" %}\n{%- set _tool_format = tool_call_format if tool_call_format is defined else 'xml' %}\n{%- set image_count = namespace(value=0) %}\n{%- set video_count = namespace(value=0) %}\n{%- set add_vision_id = add_vision_id if add_vision_id is defined else false %}\n{%- set enable_thinking = enable_thinking if enable_thinking is defined else true %}\n{%- set auto_disable_thinking_with_tools = auto_disable_thinking_with_tools if auto_disable_thinking_with_tools is defined else false %}\n{%- if preserve_reasoning is defined and preserve_reasoning is not none %}\n    {%- set _preserve_thinking = preserve_reasoning %}\n{%- elif preserve_thinking is defined and preserve_thinking is not none %}\n    {%- set _preserve_thinking = preserve_thinking %}\n{%- else %}\n    {%- set _preserve_thinking = true %}\n{%- endif %}\n{%- set max_tool_arg_chars = max_tool_arg_chars if max_tool_arg_chars is defined else 0 %}\n{%- set max_tool_response_chars = max_tool_response_chars if max_tool_response_chars is defined else 0 %}\n{%- set _default_reasoning_effort = 'medium' %}\n{%- set _has_tools = (tools is defined and tools and tools is iterable and tools is not mapping) %}\n{%- set _effort_raw = (reasoning_effort | string | lower) if reasoning_effort is defined and reasoning_effort is not none else _default_reasoning_effort %}\n{%- set _initial_thinking = enable_thinking %}\n{%- if _effort_raw in ('none', 'off') %}\n    {%- set _initial_thinking = false %}\n    {%- set _initial_effort = 'medium' %}\n{%- elif _effort_raw in ('minimal', 'low') %}\n    {%- set _initial_effort = 'low' %}\n{%- elif _effort_raw in ('high', 'xhigh', 'max', 'ultracode', 'extreme') %}\n    {%- set _initial_effort = 'xhigh' %}\n{%- else %}\n    {%- set _initial_effort = 'medium' %}\n{%- endif %}\n{%- set ns_state = namespace(thinking=_initial_thinking, effort=_initial_effort) %}\n{%- if auto_disable_thinking_with_tools and _has_tools %}\n    {%- set ns_state.thinking = false %}\n{%- endif %}\n{%- for msg in messages %}\n    {%- if msg.role == 'system' or msg.role == 'developer' or msg.role == 'user' %}\n        {%- if msg.content is string %}\n            {%- if '<|think_off|>' in msg.content %}\n                {%- set ns_state.thinking = false %}\n            {%- elif '<|think_on|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n            {%- elif '<|think_xhigh|>' in msg.content or '<|think_high|>' in msg.content or '<|think_ultracode|>' in msg.content or '<|think_extreme|>' in msg.content or '<|think_max|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n                {%- set ns_state.effort = 'xhigh' %}\n            {%- elif '<|think_low|>' in msg.content or '<|think_minimal|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n                {%- set ns_state.effort = 'low' %}\n            {%- elif '<|think_medium|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n                {%- set ns_state.effort = 'medium' %}\n            {%- endif %}\n        {%- elif msg.content is iterable and msg.content is not mapping %}\n            {%- for item in msg.content %}\n                {%- if item is string %}\n                    {%- set _item_text = item %}\n                {%- elif item is mapping and 'text' in item and item.text is string %}\n                    {%- set _item_text = item.text %}\n                {%- else %}\n                    {%- set _item_text = '' %}\n                {%- endif %}\n                {%- if _item_text %}\n                    {%- if '<|think_off|>' in _item_text %}\n                        {%- set ns_state.thinking = false %}\n                    {%- elif '<|think_on|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                    {%- elif '<|think_xhigh|>' in _item_text or '<|think_high|>' in _item_text or '<|think_ultracode|>' in _item_text or '<|think_extreme|>' in _item_text or '<|think_max|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                        {%- set ns_state.effort = 'xhigh' %}\n                    {%- elif '<|think_low|>' in _item_text or '<|think_minimal|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                        {%- set ns_state.effort = 'low' %}\n                    {%- elif '<|think_medium|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                        {%- set ns_state.effort = 'medium' %}\n                    {%- endif %}\n                {%- endif %}\n            {%- endfor %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- set reasoning_instructions = '' %}\n{%- if ns_state.thinking %}\n    {%- if ns_state.effort == 'xhigh' %}\n        {%- set reasoning_instructions = 'Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.' %}\n    {%- elif ns_state.effort == 'low' %}\n        {%- set reasoning_instructions = 'Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.' %}\n    {%- endif %}\n{%- endif %}\n{%- macro render_content(content, do_vision_count, is_system_content=false) %}\n    {%- if content is string %}\n        {{- content }}\n    {%- elif content is iterable and content is not mapping %}\n        {%- for item in content %}\n            {%- if item is mapping %}\n                {%- if item.type == 'image' or 'image' in item or 'image_url' in item %}\n                    {%- if is_system_content %}\n                        {{- raise_exception('System message cannot contain images.') }}\n                    {%- endif %}\n                    {%- if do_vision_count %}\n                        {%- set image_count.value = image_count.value + 1 %}\n                    {%- endif %}\n                    {%- if add_vision_id %}\n                        {{- 'Picture ' ~ image_count.value ~ ': ' }}\n                    {%- endif %}\n                    {{- '<|vision_start|><|image_pad|><|vision_end|>' }}\n                {%- elif item.type == 'video' or 'video' in item or 'video_url' in item %}\n                    {%- if is_system_content %}\n                        {{- raise_exception('System message cannot contain videos.') }}\n                    {%- endif %}\n                    {%- if do_vision_count %}\n                        {%- set video_count.value = video_count.value + 1 %}\n                    {%- endif %}\n                    {%- if add_vision_id %}\n                        {{- 'Video ' ~ video_count.value ~ ': ' }}\n                    {%- endif %}\n                    {{- '<|vision_start|><|video_pad|><|vision_end|>' }}\n                {%- elif 'text' in item %}\n                    {{- item.text }}\n                {%- else %}\n                    {{- raise_exception('Unexpected item type in content.') }}\n                {%- endif %}\n            {%- else %}\n                {{- item | string }}\n            {%- endif %}\n        {%- endfor %}\n    {%- elif content is none or content is undefined %}\n        {{- '' }}\n    {%- else %}\n        {{- raise_exception('Unexpected content type.') }}\n    {%- endif %}\n{%- endmacro %}\n{%- if not messages %}\n    {{- raise_exception('No messages provided.') }}\n{%- endif %}\n{%- set head = namespace(count=0, seen_non_system=false) %}\n{%- for message in messages %}\n    {%- set _is_sys = (message.role == 'system' or message.role == 'developer') %}\n    {%- if _is_sys and not head.seen_non_system %}\n        {%- set head.count = head.count + 1 %}\n    {%- else %}\n        {%- set head.seen_non_system = true %}\n    {%- endif %}\n{%- endfor %}\n{%- set sys_state = namespace(content='') %}\n{%- for message in messages[:head.count] %}\n    {%- set _part = render_content(message.content, false, true) | trim %}\n    {%- if '<|think_off|>' in _part %}{%- set _part = _part.split('<|think_off|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_on|>' in _part %}{%- set _part = _part.split('<|think_on|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_xhigh|>' in _part %}{%- set _part = _part.split('<|think_xhigh|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_high|>' in _part %}{%- set _part = _part.split('<|think_high|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_ultracode|>' in _part %}{%- set _part = _part.split('<|think_ultracode|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_extreme|>' in _part %}{%- set _part = _part.split('<|think_extreme|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_max|>' in _part %}{%- set _part = _part.split('<|think_max|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_medium|>' in _part %}{%- set _part = _part.split('<|think_medium|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_low|>' in _part %}{%- set _part = _part.split('<|think_low|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_minimal|>' in _part %}{%- set _part = _part.split('<|think_minimal|>') | join('') | trim %}{%- endif %}\n    {%- if _part %}\n        {%- if sys_state.content %}\n            {%- set sys_state.content = sys_state.content ~ '\\n\\n' ~ _part %}\n        {%- else %}\n            {%- set sys_state.content = _part %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- set _sc = sys_state.content %}\n{%- set _msgs = messages[head.count:] %}\n{%- if _sc or reasoning_instructions or _has_tools %}\n    {{- '<|im_start|>system\\n' }}\n    {%- if _sc %}\n        {{- _sc }}\n    {%- endif %}\n    {%- if reasoning_instructions %}\n        {{- ('\\n\\n' if _sc else '') + reasoning_instructions }}\n    {%- endif %}\n    {%- if _has_tools %}\n        {{- ('\\n\\n' if (_sc or reasoning_instructions) else '') + '# Tools\\n\\nYou have access to the following functions:\\n\\n<tools>' }}\n        {%- for tool in tools %}\n            {{- '\\n' }}\n            {{- tool | tojson }}\n        {%- endfor %}\n        {{- '\\n</tools>' }}\n        {%- if _tool_format == 'json' %}\n            {{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '<think>\\nBrief explanation of tool call\\n</think>\\n' }}\n            {%- endif %}\n            {{- '<tool_call>\\n{\"name\": \"example_function_name\", \"arguments\": {\"example_parameter_1\": \"value_1\", \"example_parameter_2\": \"This is the value for the second parameter\"}}\\n</tool_call>\\n\\n<IMPORTANT>\\nReminder:\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- You can use the <think></think> block to plan your next tool call OR to synthesize data and formulate your final response to the user.\\n- ALL explanation and reasoning MUST be placed strictly inside the <think></think> block.\\n' }}\n            {%- endif %}\n            {{- '- Function calls MUST follow the specified format: a single JSON object with \"name\" and \"arguments\" keys inside <tool_call></tool_call> XML tags.\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, with NO conversational text before it.\\n' }}\n            {%- else %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, with NO conversational text before it.\\n' }}\n            {%- endif %}\n            {{- '- The <tool_call> tag MUST be at the very beginning of a new line, with NO spaces or indentation before it.\\n- To call multiple functions, output a separate, completely closed <tool_call></tool_call> block for EACH function. Do NOT nest <tool_call> blocks.\\n- If you have all necessary data, provide your final answer directly to the user without any tool call.\\n</IMPORTANT>' }}\n        {%- else %}\n            {{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '<think>\\nBrief explanation of tool call\\n</think>\\n' }}\n            {%- endif %}\n            {{- '<tool_call>\\n<function=example_function_name>\\n<parameter=example_parameter_1>\\nvalue_1\\n</parameter>\\n<parameter=example_parameter_2>\\nThis is the value for the second parameter\\nthat can span\\nmultiple lines\\n</parameter>\\n</function>\\n</tool_call>\\n\\n<IMPORTANT>\\nReminder:\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- You can use the <think></think> block to plan your next tool call OR to synthesize data and formulate your final response to the user.\\n- ALL explanation and reasoning MUST be placed strictly inside the <think></think> block.\\n' }}\n            {%- endif %}\n            {{- '- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags.\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, with NO conversational text before it.\\n' }}\n            {%- else %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, with NO conversational text before it.\\n' }}\n            {%- endif %}\n            {{- '- The <tool_call> and <function> tags MUST be at the very beginning of a new line, with NO spaces or indentation before them.\\n- To call multiple functions, output a separate, completely closed <tool_call></tool_call> block for EACH function. Do NOT nest <tool_call> blocks.\\n- If you have all necessary data, provide your final answer directly to the user without any tool call.\\n</IMPORTANT>' }}\n        {%- endif %}\n    {%- endif %}\n    {{- '<|im_end|>\\n' }}\n{%- endif %}\n{%- set _last_idx = _msgs | length - 1 %}\n{%- set ns = namespace(multi_step_tool=true, last_query_index=_last_idx) %}\n{%- for message in _msgs[::-1] %}\n    {%- set index = (_msgs | length - 1) - loop.index0 %}\n    {%- if ns.multi_step_tool and message.role == 'user' %}\n        {%- set _rc = render_content(message.content, false) | trim %}\n        {%- if not (_rc.startswith('<tool_response>') and _rc.endswith('</tool_response>')) %}\n            {%- set ns.multi_step_tool = false %}\n            {%- set ns.last_query_index = index %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- if ns.multi_step_tool %}\n    {%- if _last_idx > 50 %}\n        {%- set ns.last_query_index = _last_idx %}\n    {%- else %}\n        {%- set ns.last_query_index = 0 %}\n    {%- endif %}\n{%- endif %}\n{%- set ns2 = namespace(prev_role='', consecutive_failures=0) %}\n{%- for message in _msgs %}\n    {%- set is_system = (message.role == \"system\" or message.role == \"developer\") %}\n    {%- set content = render_content(message.content, true, is_system) | trim %}\n    {%- if is_system or message.role == 'user' %}\n        {%- if '<|think_off|>' in content %}{%- set content = content.split('<|think_off|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_on|>' in content %}{%- set content = content.split('<|think_on|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_xhigh|>' in content %}{%- set content = content.split('<|think_xhigh|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_high|>' in content %}{%- set content = content.split('<|think_high|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_ultracode|>' in content %}{%- set content = content.split('<|think_ultracode|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_extreme|>' in content %}{%- set content = content.split('<|think_extreme|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_max|>' in content %}{%- set content = content.split('<|think_max|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_medium|>' in content %}{%- set content = content.split('<|think_medium|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_low|>' in content %}{%- set content = content.split('<|think_low|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_minimal|>' in content %}{%- set content = content.split('<|think_minimal|>') | join('') | trim %}{%- endif %}\n    {%- endif %}\n    {%- if is_system %}\n        {{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}\n    {%- elif message.role == 'user' %}\n        {%- set ns2.consecutive_failures = 0 %}\n        {{- '<|im_start|>user\\n' + content + '<|im_end|>\\n' }}\n    {%- elif message.role == 'assistant' %}\n        {%- set reasoning_content = '' %}\n        {%- set _explicit_reasoning = '' %}\n        {%- if message.reasoning_content is defined and message.reasoning_content is not none %}\n            {%- if message.reasoning_content is string %}\n                {%- set _explicit_reasoning = message.reasoning_content %}\n            {%- else %}\n                {%- set _explicit_reasoning = message.reasoning_content | string %}\n            {%- endif %}\n        {%- elif message.thinking is defined and message.thinking is not none %}\n            {%- if message.thinking is string %}\n                {%- set _explicit_reasoning = message.thinking %}\n            {%- else %}\n                {%- set _explicit_reasoning = message.thinking | string %}\n            {%- endif %}\n        {%- elif message.reasoning is defined and message.reasoning is not none %}\n            {%- if message.reasoning is string %}\n                {%- set _explicit_reasoning = message.reasoning %}\n            {%- else %}\n                {%- set _explicit_reasoning = message.reasoning | string %}\n            {%- endif %}\n        {%- endif %}\n        {%- if _explicit_reasoning %}\n            {%- set _lead_end = '' %}\n            {%- if content.startswith('<think>') and '</think>' in content %}\n                {%- set _lead_end = '</think>' %}\n            {%- elif content.startswith('<thinking>') and '</thinking>' in content %}\n                {%- set _lead_end = '</thinking>' %}\n            {%- elif content.startswith('</think>') %}\n                {%- set _lead_end = '</think>' %}\n            {%- elif content.startswith('</thinking>') %}\n                {%- set _lead_end = '</thinking>' %}\n            {%- endif %}\n            {%- if _lead_end %}\n                {%- set content = content.split(_lead_end)[-1].lstrip('\\n') %}\n            {%- endif %}\n            {%- set reasoning_content = _explicit_reasoning %}\n        {%- else %}\n            {%- set _think_end = '' %}\n            {%- if content.startswith('</think>') %}\n                {%- set _think_end = '</think>' %}\n            {%- elif content.startswith('</thinking>') %}\n                {%- set _think_end = '</thinking>' %}\n            {%- elif '\\n</think>' in content %}\n                {%- set _think_end = '\\n</think>' %}\n            {%- elif '\\n</thinking>' in content %}\n                {%- set _think_end = '\\n</thinking>' %}\n            {%- elif '\\n</ think>' in content %}\n                {%- set _think_end = '\\n</ think>' %}\n            {%- elif '\\n</think >' in content %}\n                {%- set _think_end = '\\n</think >' %}\n            {%- elif content.startswith('<think>') and '</think>' in content %}\n                {%- set _think_end = '</think>' %}\n            {%- elif content.startswith('<thinking>') and '</thinking>' in content %}\n                {%- set _think_end = '</thinking>' %}\n            {%- endif %}\n            {%- if _think_end %}\n                {%- if 'thinking' in _think_end %}\n                    {%- set _think_start = '<thinking>' %}\n                {%- else %}\n                    {%- set _think_start = '<think>' %}\n                {%- endif %}\n                {%- set reasoning_content = content.split(_think_end)[0].rstrip('\\n') %}\n                {%- if _think_start in reasoning_content %}\n                    {%- set reasoning_content = reasoning_content.split(_think_start)[-1].lstrip('\\n') %}\n                {%- endif %}\n                {%- set content = content.split(_think_end)[-1].lstrip('\\n') %}\n            {%- endif %}\n        {%- endif %}\n        {%- set reasoning_content = reasoning_content | trim %}\n        {%- if (_preserve_thinking or loop.index0 > ns.last_query_index) %}\n            {{- '<|im_start|>assistant\\n<think>\\n' + reasoning_content + '\\n</think>\\n\\n' + content }}\n        {%- else %}\n            {{- '<|im_start|>assistant\\n' + content }}\n        {%- endif %}\n        {%- if message.tool_calls is defined and message.tool_calls and message.tool_calls is iterable and message.tool_calls is not mapping %}\n            {%- for tool_call in message.tool_calls %}\n                {%- if tool_call.function is defined and tool_call.function is not none %}\n                    {%- set tc = tool_call.function %}\n                {%- else %}\n                    {%- set tc = tool_call %}\n                {%- endif %}\n                {%- set tc_name = tc.name if (tc.name is defined and tc.name is not none) else '' %}\n                {%- if _tool_format == 'json' %}\n                    {%- if loop.first %}\n                        {%- if content | trim %}\n                            {{- '\\n\\n' }}\n                        {%- endif %}\n                    {%- else %}\n                        {{- '\\n' }}\n                    {%- endif %}\n                    {%- set _args = '{}' %}\n                    {%- if tc.arguments is defined and tc.arguments is not none %}\n                        {%- if tc.arguments is mapping %}\n                            {%- set _args = tc.arguments | tojson %}\n                        {%- elif tc.arguments is string %}\n                            {%- if tc.arguments %}\n                                {%- set _args = tc.arguments %}\n                            {%- endif %}\n                        {%- else %}\n                            {%- set _args = tc.arguments | tojson %}\n                        {%- endif %}\n                    {%- endif %}\n                    {{- '<tool_call>\\n{\"name\": ' }}{{- tc_name | tojson }}{{- ', \"arguments\": ' }}{{- _args }}{{- '}\\n</tool_call>' }}\n                {%- else %}\n                    {%- if loop.first %}\n                        {%- if content | trim %}\n                            {{- '\\n\\n<tool_call>\\n<function=' + tc_name + '>\\n' }}\n                        {%- else %}\n                            {{- '<tool_call>\\n<function=' + tc_name + '>\\n' }}\n                        {%- endif %}\n                    {%- else %}\n                        {{- '\\n<tool_call>\\n<function=' + tc_name + '>\\n' }}\n                    {%- endif %}\n                    {%- if tc.arguments is defined and tc.arguments is not none %}\n                        {%- if tc.arguments is mapping %}\n                            {%- for args_name, args_value in tc.arguments.items() %}\n                                {{- '<parameter=' + args_name + '>\\n' }}\n                                {%- if args_value is string %}\n                                    {%- set _av = args_value %}\n                                {%- else %}\n                                    {%- set _av = args_value | tojson %}\n                                {%- endif %}\n                                {%- if max_tool_arg_chars > 0 and _av | length > max_tool_arg_chars %}\n                                    {{- _av[:max_tool_arg_chars] + '\\n[TRUNCATED - original length ' ~ (_av | length | string) ~ ' chars]' }}\n                                {%- else %}\n                                    {{- _av }}\n                                {%- endif %}\n                                {{- '\\n</parameter>\\n' }}\n                            {%- endfor %}\n                        {%- else %}\n                            {%- if tc.arguments is string %}\n                                {%- set _raw_args = tc.arguments %}\n                            {%- else %}\n                                {%- set _raw_args = tc.arguments | tojson %}\n                            {%- endif %}\n                            {%- if _raw_args %}\n                                {%- if max_tool_arg_chars > 0 and _raw_args | length > max_tool_arg_chars %}\n                                    {{- _raw_args[:max_tool_arg_chars] + '\\n[TRUNCATED - original length ' ~ (_raw_args | length | string) ~ ' chars]' }}\n                                {%- else %}\n                                    {{- _raw_args }}\n                                {%- endif %}\n                            {%- endif %}\n                        {%- endif %}\n                    {%- endif %}\n                    {{- '</function>\\n</tool_call>' }}\n                {%- endif %}\n            {%- endfor %}\n        {%- endif %}\n        {{- '<|im_end|>\\n' }}\n    {%- elif message.role == 'tool' %}\n        {%- set _content_lower = content | lower %}\n        {%- set _content_head = _content_lower[:120] %}\n        {%- set _is_code_or_grep = ('throw new ' in _content_lower or 'throw error' in _content_lower or 'console.error' in _content_lower or 'logger.error' in _content_lower or 'logging.error' in _content_lower or 'import ' in _content_head or 'def ' in _content_head or 'function ' in _content_head) %}\n        {%- set _exit_code_zero = ('exit code: 0' in _content_head or 'process exited with code 0' in _content_head) %}\n        {%- set _error_field_ok = ('\"error\": null' in _content_head or '\"error\":null' in _content_head or '\"error\": false' in _content_head or '\"error\":false' in _content_head or '\"error\": \"\"' in _content_head or '\"error\":\"\"' in _content_head) %}\n        {%- set _strong_error = (('\"error\":' in _content_head and not _error_field_ok) or '\"status\": \"error\"' in _content_head or '\"status\":\"error\"' in _content_head or 'traceback (most recent call last):' in _content_head or 'command not found' in _content_head or 'invalid syntax' in _content_head or 'fatal:' in _content_head or (('exit code: ' in _content_head or 'process exited with code' in _content_head) and not _exit_code_zero) or _content_head.startswith('exception:') or _content_head.startswith('failed to ')) %}\n        {%- set _weak_error = ('error:' in _content_head or 'err!' in _content_head) %}\n        {%- set _weak_suppressed = ('$ ' in _content_head or 'took ' in _content_head or content | length >= 600) %}\n        {%- if not _is_code_or_grep and (_strong_error or (_weak_error and not _weak_suppressed)) %}\n            {%- set ns2.consecutive_failures = ns2.consecutive_failures + 1 %}\n        {%- else %}\n            {%- set ns2.consecutive_failures = 0 %}\n        {%- endif %}\n        {%- if ns2.prev_role != 'tool' %}\n            {{- '<|im_start|>user' }}\n        {%- endif %}\n        {%- set _is_json_payload = (_tool_format == 'json' and content | trim | length > 0 and (content | trim)[:1] in ('{', '[')) %}\n        {%- if not _is_json_payload and max_tool_response_chars > 0 and content | length > max_tool_response_chars %}\n            {%- set content = content[:max_tool_response_chars] + '\\n[TRUNCATED - original length ' ~ (content | length | string) ~ ' chars]' %}\n        {%- endif %}\n        {{- '\\n<tool_response>\\n' + content }}\n        {%- if ns2.consecutive_failures >= 2 %}\n            {{- '\\n\\n\u26a0\ufe0f SYSTEM WARNING: ' ~ ns2.consecutive_failures ~ ' consecutive tool errors detected. Your previous approach is incorrect. You MUST use a fundamentally different approach or corrected arguments.' }}\n        {%- elif ns2.consecutive_failures == 1 %}\n            {{- '\\n\\n\u26a0\ufe0f SYSTEM WARNING: The previous tool call returned an error. Diagnose the failure and retry with completely corrected arguments.' }}\n        {%- endif %}\n        {{- '\\n</tool_response>' }}\n        {%- if loop.last %}\n            {{- '<|im_end|>\\n' }}\n        {%- else %}\n            {%- set _next_role = _msgs[loop.index0 + 1].role %}\n            {%- if _next_role != 'tool' %}\n                {{- '<|im_end|>\\n' }}\n            {%- endif %}\n        {%- endif %}\n    {%- else %}\n        {{- '<|im_start|>user\\n[' + message.role + ']: ' + content + '<|im_end|>\\n' }}\n    {%- endif %}\n    {%- set ns2.prev_role = message.role %}\n{%- endfor %}\n{%- if add_generation_prompt %}\n    {{- '<|im_start|>assistant\\n' }}\n    {%- if not ns_state.thinking %}\n        {{- '<think>\\n\\n</think>\\n\\n' }}\n    {%- else %}\n        {{- '<think>\\n' }}\n    {%- endif %}\n{%- endif %}"
@@ -680,10 +680,16 @@ def resolve_vision_projector(
         return False, None, "No mmproj vision projector file found. Dropping to text-only mode."
 
     m_stem = model_path.stem.lower()
+    mmproj_slug = profile.mmproj_source.split("/")[-1].lower() if profile.mmproj_source else ""
     for cand in candidates:
         c_name = cand.name.lower()
+        c_parent = cand.parent.name.lower()
         if profile.mmproj_filename and c_name == profile.mmproj_filename.lower():
             return True, cand, f"Verified compatible vision projector: {cand.name}"
+        if mmproj_slug and mmproj_slug in c_parent:
+            return True, cand, f"Verified compatible vision projector (dataset {cand.parent.name}): {cand.name}"
+        if cand.parent == model_path.parent:
+            return True, cand, f"Verified compatible vision projector (co-located): {cand.name}"
         if "27b" in profile.id or "27b" in m_stem:
             if "27b" in c_name:
                 return True, cand, f"Verified compatible vision projector: {cand.name}"
@@ -702,6 +708,7 @@ Enforces strict 1-2 GB headroom per GPU. Fails startup if resource admission fai
 """
 
 import math
+import os
 from typing import Dict, List, Optional, Tuple
 
 try:
@@ -754,7 +761,12 @@ def estimate_hybrid_memory_footprint(
     Returns:
         (total_kv_and_state_mib, token_kv_cache_mib, deltanet_state_mib, status_note)
     """
-    bytes_per_elem = 1.0625 if cache_type == "q8_0" else 2.0
+    if cache_type == "q4_0":
+        bytes_per_elem = 0.5625
+    elif cache_type == "q8_0":
+        bytes_per_elem = 1.0625
+    else:
+        bytes_per_elem = 2.0
     # Full-attention token-indexed KV cache
     token_kv_bytes = 2 * n_full_attn_layers * n_kv_heads * head_dim * context_tokens * bytes_per_elem
     token_kv_cache_mib = token_kv_bytes / (1024 * 1024)
@@ -798,7 +810,12 @@ def estimate_kv_cache_mib(
         )
         return total
 
-    bytes_per_elem = 1.0625 if cache_type == "q8_0" else 2.0
+    if cache_type == "q4_0":
+        bytes_per_elem = 0.5625
+    elif cache_type == "q8_0":
+        bytes_per_elem = 1.0625
+    else:
+        bytes_per_elem = 2.0
     total_bytes = 2 * n_layers * n_kv_heads * head_dim * context_tokens * bytes_per_elem
     return total_bytes / (1024 * 1024)
 
@@ -834,7 +851,7 @@ def check_resource_admission(
         n_deltanet_layers=48 if n_layers == 64 else 0,
         n_kv_heads=getattr(profile, "n_kv_heads", 4),
         head_dim=getattr(profile, "head_dim", 256),
-        cache_type="q8_0",
+        cache_type=os.getenv("LLAMA_CACHE_TYPE_K", "q4_0"),
         deltanet_recurrent_mib=profile.extra_metadata.get("deltanet_recurrent_mib", None),
     )
     vision_buffer_mib = 1024.0 if has_vision_active else 0.0
@@ -989,7 +1006,8 @@ forward a request when token admission is unavailable or inconclusive.
 
 from dataclasses import dataclass
 import json
-from typing import Any, Callable, Mapping
+import os
+from typing import Any, Callable, Mapping, Optional
 from urllib.request import Request, urlopen
 
 
@@ -1019,8 +1037,27 @@ class AdmissionResult:
         return self.context_limit - self.input_tokens - self.reserved_output_tokens
 
 
-def effective_output_reserve(payload: Mapping[str, Any], *, default: int = 2048, max_allowed: int = 2048) -> int:
+def get_system_output_cap() -> int:
+    """Retrieve system maximum output token limit dynamically from environment without hardcoding."""
+    try:
+        return int(os.environ.get("RESERVED_OUTPUT_TOKENS", os.environ.get("MAX_TOKENS", 8192)))
+    except (ValueError, TypeError):
+        return 8192
+
+
+def effective_output_reserve(
+    payload: Mapping[str, Any],
+    *,
+    default: Optional[int] = None,
+    max_allowed: Optional[int] = None,
+) -> int:
     """Reserve actual request output capacity; reject unbounded / excessive requests."""
+    cap = get_system_output_cap()
+    if default is None:
+        default = min(4096, cap)
+    if max_allowed is None:
+        max_allowed = cap
+
     if 'max_tokens' in payload and 'max_completion_tokens' in payload:
         raise AdmissionError('Specify only one completion limit')
     value = payload.get('max_completion_tokens', payload.get('max_tokens', default))
@@ -1039,11 +1076,13 @@ def admission_from_count(
     count_response: Mapping[str, Any],
     *,
     context_limit: int = 64000,
-    output_cap: int = 2048,
+    output_cap: Optional[int] = None,
     parallel_slots: int = 1,
 ) -> AdmissionResult:
     if not isinstance(payload, Mapping) or not isinstance(payload.get('messages'), list):
         raise AdmissionError('Missing chat messages')
+    if output_cap is None:
+        output_cap = get_system_output_cap()
     output_tokens = effective_output_reserve(payload, max_allowed=output_cap)
     count = count_response.get('input_tokens') if isinstance(count_response, Mapping) else None
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
@@ -1101,12 +1140,14 @@ def validate_before_proxy(
     *,
     counter: Callable[[Mapping[str, Any]], Mapping[str, Any]] = count_using_local_llama_server,
     context_limit: int = 64000,
-    output_cap: int = 2048,
+    output_cap: Optional[int] = None,
     parallel_slots: int = 1,
 ) -> AdmissionResult:
     """Gateway integration hook: call only AFTER authentication and body-size checks."""
     if not isinstance(payload, Mapping) or not isinstance(payload.get('messages'), list):
         raise AdmissionError('Missing chat messages')
+    if output_cap is None:
+        output_cap = get_system_output_cap()
     effective_output_reserve(payload, max_allowed=output_cap)
     try:
         count_response = counter(payload)
@@ -1209,17 +1250,19 @@ def build_native_server_command(
         "--ubatch-size", "1024",
         "--parallel", slots,              # Dual-slot inference: 2 parallel slots for simultaneous CLI and background agent/Telegram generation
         reasoning_flag,                   # Strip past CoT by default to maintain long session efficiency, or preserve if configured
+        "--reasoning-format", "deepseek", # C++ native extraction of <think> into reasoning_content field (prevents tool-call stalling)
         "--chat-template-kwargs", chat_template_kwargs,
         "--flash-attn", "on",             # Takes 'on', 'off', or 'auto'
         "--cache-type-k", os.getenv("LLAMA_CACHE_TYPE_K", "q4_0"),
         "--cache-type-v", os.getenv("LLAMA_CACHE_TYPE_V", "q4_0"),
         "--threads", "4",                 # Generation evaluation threads (matching Kaggle 4 vCPUs)
         "--threads-batch", "4",           # Batch prompt ingestion threads (prevents thread contention/jitter)
-        "--cache-reuse", "64",            # Low prefix threshold (64 tokens) for instant LCP KV cache reuse across turns
+        "--repeat-penalty", "1.05",       # Sampling anti-repetition protection against autoregressive repetition loops
+        "--repeat-last-n", "256",
     ]
 
-    # Speculative Decoding: default enabled for high-speed generation (can be toggled via LLAMA_SPEC_NGRAM)
-    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "1").lower() in ("1", "true", "yes")
+    # Speculative Decoding: disabled by default to prevent n-gram repetition loops (can be toggled via LLAMA_SPEC_NGRAM=1)
+    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "0").lower() in ("1", "true", "yes")
     if spec_ngram:
         cmd.extend([
             "--spec-type", "ngram-mod",
@@ -1635,12 +1678,13 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
             return False, 400, "INVALID_REQUEST", f"Malformed JSON request: {str(e)}"
 
         counter_url = f"http://127.0.0.1:{self.upstream_port}/v1/chat/completions/input_tokens"
+        output_cap = int(os.environ.get("RESERVED_OUTPUT_TOKENS", os.environ.get("MAX_TOKENS", 8192)))
         try:
             validate_before_proxy(
                 payload,
                 counter=lambda p: count_using_local_llama_server(p, url=counter_url, timeout=10.0),
                 context_limit=self.max_context_tokens,
-                output_cap=2048,
+                output_cap=output_cap,
                 parallel_slots=1,
             )
             return True, 200, "", None
@@ -2117,34 +2161,44 @@ if __name__ == "__main__":
 
         # 6.4 Subtask 5: Verify Concurrent Single-Slot Overload Guard (HTTP 429 Retry-After)
         print("\n[Phase 6.2] Verifying Subtask 5 Single-Slot Scheduler Overload Guard...", flush=True)
-        # Test concurrent queueing and 429 overload rejection using background thread
+        # Test concurrent queueing and 429 overload rejection using background threads
         acquire_ok_1, _ = GLOBAL_SCHEDULER.acquire("slot-test-holder")
         if acquire_ok_1:
+            queued_threads = []
+            queued_thread_res = []
             try:
-                queued_thread_res = []
-                def _queued_worker():
-                    queued_thread_res.append(GLOBAL_SCHEDULER.acquire("slot-test-queued"))
+                max_q = getattr(GLOBAL_SCHEDULER, "_max_queue", 1)
+                def _queued_worker(idx):
+                    req_id = f"slot-test-queued-{idx}"
+                    res = GLOBAL_SCHEDULER.acquire(req_id)
+                    queued_thread_res.append((idx, res))
+                    if res[0]:
+                        GLOBAL_SCHEDULER.release(req_id)
 
-                q_thread = threading.Thread(target=_queued_worker)
-                q_thread.start()
-                time.sleep(0.1)  # Let thread enter waiting queue
+                for q_i in range(max_q):
+                    qt = threading.Thread(target=_queued_worker, args=(q_i,))
+                    qt.start()
+                    queued_threads.append(qt)
+                time.sleep(0.15)  # Let threads enter waiting queue
 
-                # Third concurrent caller attempts while queue is at capacity (max_queue=1) -> QUEUE_FULL immediately
+                # Next concurrent caller attempts while queue is at capacity (GLOBAL_SCHEDULER._max_queue) -> QUEUE_FULL immediately
                 acquire_ok_3, fail_reason = GLOBAL_SCHEDULER.acquire("slot-test-overflow")
                 if not acquire_ok_3 and fail_reason == "QUEUE_FULL":
                     print("  [Single-Slot Scheduler Verified] Atomic queue capacity enforced: concurrent overflow rejected immediately with QUEUE_FULL (HTTP 429).", flush=True)
                 else:
                     print(f"  [Single-Slot Scheduler Note] Result: ok3={acquire_ok_3}, reason={fail_reason}", flush=True)
 
-                # Release holder -> queued worker should acquire
+                # Release holder -> queued workers acquire and immediately self-release sequentially
                 GLOBAL_SCHEDULER.release("slot-test-holder")
-                q_thread.join(timeout=2.0)
-                if queued_thread_res and queued_thread_res[0][0]:
+                for qt in queued_threads:
+                    qt.join(timeout=2.0)
+                if queued_thread_res and any(r[1][0] for r in queued_thread_res):
                     print("  [Single-Slot Scheduler Verified] Queued caller acquired slot cleanly upon holder completion.", flush=True)
-                    GLOBAL_SCHEDULER.release("slot-test-queued")
                     print("  [Single-Slot Scheduler Verified] Queue drained and slot restored to idle.", flush=True)
             except Exception as se:
                 GLOBAL_SCHEDULER.release("slot-test-holder")
+                for qt in queued_threads:
+                    qt.join(timeout=1.0)
                 print(f"  [Single-Slot Scheduler Exception] {se}", flush=True)
 
         # 6.5 Subtask 5: Verify Lossless Tool-Call Argument Transport
@@ -2173,26 +2227,53 @@ if __name__ == "__main__":
         print(f"  [Phase 6.1 Note] Gateway probe exception: {e}", flush=True)
 
     # 7. Start Cloudflare Tunnel
-
+    print("\n[Phase 7] Starting Cloudflare Tunnel...", flush=True)
     cf_bin = shutil.which("cloudflared")
     if not cf_bin:
-        subprocess.run(["wget", "-q", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "-O", "/tmp/cloudflared"], check=False)
-        subprocess.run(["chmod", "+x", "/tmp/cloudflared"], check=False)
-        cf_bin = "/tmp/cloudflared"
+        print("  [Tunnel] Downloading cloudflared binary...", flush=True)
+        try:
+            dl_res = subprocess.run(
+                ["wget", "-q", "--connect-timeout=15", "--read-timeout=30", "--tries=2",
+                 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+                 "-O", "/tmp/cloudflared"],
+                timeout=60,
+                check=False,
+            )
+            if dl_res.returncode != 0 or not Path("/tmp/cloudflared").exists() or Path("/tmp/cloudflared").stat().st_size == 0:
+                print(f"  [Tunnel ERROR] Failed to download cloudflared (rc={dl_res.returncode}).", flush=True)
+            else:
+                subprocess.run(["chmod", "+x", "/tmp/cloudflared"], check=False)
+                cf_bin = "/tmp/cloudflared"
+        except Exception as dl_err:
+            print(f"  [Tunnel ERROR] cloudflared download timed out or failed: {dl_err}", flush=True)
 
-    # Cloudflare exposes the AUTHENTICATED GATEWAY (Port 4000), NEVER unauthenticated 8080!
-    tunnel_proc = subprocess.Popen([cf_bin, "tunnel", "--url", "http://127.0.0.1:4000"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    def stream_tunnel():
-        for line in iter(tunnel_proc.stdout.readline, ""):
-            match = re.search(r"https://[a-zA-Z0-9-]+\.[t]rycloudflare\.[c]om", line)
-            if match:
-                url = match.group(0)
-                print("\n" + "=" * 60, flush=True)
-                print(f"AUTHENTICATED TUNNEL LIVE: {url}", flush=True)
-                print(f"REMOTE_TUNNEL_URL={url}", flush=True)
-                print("=" * 60 + "\n", flush=True)
-                break
-    threading.Thread(target=stream_tunnel, daemon=True).start()
+    if cf_bin:
+        # Cloudflare exposes the AUTHENTICATED GATEWAY (Port 4000), NEVER unauthenticated 8080!
+        def stream_tunnel_loop():
+            for attempt in range(1, 11):
+                print(f"  [Tunnel] Provisioning Cloudflare Tunnel (attempt {attempt}/10)...", flush=True)
+                proc = subprocess.Popen([cf_bin, "tunnel", "--url", "http://127.0.0.1:4000"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                printed_url = False
+                for line in iter(proc.stdout.readline, ""):
+                    match = re.search(r"https://[a-zA-Z0-9-]+\.[t]rycloudflare\.[c]om", line)
+                    if match and not printed_url:
+                        printed_url = True
+                        url = match.group(0)
+                        print("\n" + "=" * 60, flush=True)
+                        print(f"AUTHENTICATED TUNNEL LIVE: {url}", flush=True)
+                        print(f"REMOTE_TUNNEL_URL={url}", flush=True)
+                        print("=" * 60 + "\n", flush=True)
+                    elif not printed_url and ("ERR" in line or "failed" in line.lower() or "error" in line.lower()):
+                        print(f"  [cloudflared] {line.strip()}", flush=True)
+                proc.poll()
+                if printed_url and proc.returncode is None:
+                    proc.wait()
+                    break
+                backoff_sec = min(attempt * 5, 30)
+                print(f"  [Tunnel WARN] cloudflared exited (rc={proc.returncode}). Retrying in {backoff_sec}s...", flush=True)
+                time.sleep(backoff_sec)
+
+        threading.Thread(target=stream_tunnel_loop, daemon=True).start()
 
     # Keep alive while server_proc is running
     server_proc.wait()

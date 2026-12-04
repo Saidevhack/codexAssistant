@@ -65,17 +65,19 @@ def build_native_server_command(
         "--ubatch-size", "1024",
         "--parallel", slots,              # Dual-slot inference: 2 parallel slots for simultaneous CLI and background agent/Telegram generation
         reasoning_flag,                   # Strip past CoT by default to maintain long session efficiency, or preserve if configured
+        "--reasoning-format", "deepseek", # C++ native extraction of <think> into reasoning_content field (prevents tool-call stalling)
         "--chat-template-kwargs", chat_template_kwargs,
         "--flash-attn", "on",             # Takes 'on', 'off', or 'auto'
         "--cache-type-k", os.getenv("LLAMA_CACHE_TYPE_K", "q4_0"),
         "--cache-type-v", os.getenv("LLAMA_CACHE_TYPE_V", "q4_0"),
         "--threads", "4",                 # Generation evaluation threads (matching Kaggle 4 vCPUs)
         "--threads-batch", "4",           # Batch prompt ingestion threads (prevents thread contention/jitter)
-        "--cache-reuse", "64",            # Low prefix threshold (64 tokens) for instant LCP KV cache reuse across turns
+        "--repeat-penalty", "1.05",       # Sampling anti-repetition protection against autoregressive repetition loops
+        "--repeat-last-n", "256",
     ]
 
-    # Speculative Decoding: default enabled for high-speed generation (can be toggled via LLAMA_SPEC_NGRAM)
-    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "1").lower() in ("1", "true", "yes")
+    # Speculative Decoding: disabled by default to prevent n-gram repetition loops (can be toggled via LLAMA_SPEC_NGRAM=1)
+    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "0").lower() in ("1", "true", "yes")
     if spec_ngram:
         cmd.extend([
             "--spec-type", "ngram-mod",

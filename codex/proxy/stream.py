@@ -117,7 +117,667 @@ def sanitize_json_arguments(raw_args: Any) -> str:
             return json.dumps(cleaned, ensure_ascii=False)
         return trimmed
     except Exception:
+        # Recover first valid JSON object when upstream leaks trailing </tool_call> tags
+        # or drops a closing '}' at the end of nested call_tool arguments.
+        try:
+            start = trimmed.find("{")
+            if start != -1:
+                candidate = trimmed[start:]
+                try:
+                    parsed, _ = json.JSONDecoder().raw_decode(candidate)
+                except Exception:
+                    depth = 0
+                    in_str = False
+                    esc = False
+                    for ch in candidate:
+                        if esc:
+                            esc = False
+                        elif ch == "\\" and in_str:
+                            esc = True
+                        elif ch == '"':
+                            in_str = not in_str
+                        elif not in_str:
+                            if ch == "{":
+                                depth += 1
+                            elif ch == "}":
+                                depth = max(0, depth - 1)
+                    if 0 < depth <= 3:
+                        parsed, _ = json.JSONDecoder().raw_decode(candidate + ("}" * depth))
+                    else:
+                        parsed = None
+                if isinstance(parsed, dict):
+                    cleaned = _clean_argument_dict(parsed)
+                    return json.dumps(cleaned, ensure_ascii=False)
+        except Exception:
+            pass
         return trimmed
+
+
+# ---------------------------------------------------------------------------
+# Custom tool detection and conversion helpers
+# ---------------------------------------------------------------------------
+
+_CUSTOM_TOOLS_CACHE: Optional[set] = None
+
+
+def is_custom_tool(name: Any) -> bool:
+    """
+    Check if a tool is a wire-level custom tool in Codex CLI.
+    Delegates to codex.tools.discovery.is_custom_tool for dynamic discovery
+    across registry, catalogs, and schemas.
+    """
+    try:
+        from codex.tools.discovery import is_custom_tool as _disc_is_custom_tool
+        return _disc_is_custom_tool(name)
+    except Exception:
+        return name in ("exec", "apply_patch")
+
+
+def normalize_patch_text(patch: str) -> str:
+    """Pass-through for raw patch text directly without modification."""
+    return patch
+
+
+def extract_raw_patch(arguments: Any) -> str:
+    """
+    Extract raw unescaped patch text from upstream arguments (string, dict, or JSON).
+    Validates *** Begin Patch and *** End Patch markers, auto-appends *** End Patch if omitted.
+    Preserves exact indentation, hunks, and trailing newlines.
+    """
+    if isinstance(arguments, dict):
+        if "tool_name" in arguments and "arguments" in arguments:
+            return extract_raw_patch(arguments["arguments"])
+        if "input" in arguments:
+            patch = arguments["input"]
+        elif "patch" in arguments:
+            patch = arguments["patch"]
+        elif "arguments" in arguments:
+            return extract_raw_patch(arguments["arguments"])
+        else:
+            found_patch = None
+            for val in arguments.values():
+                if isinstance(val, str) and ("*** Begin Patch" in val or "*** Add File:" in val or "*** Update File:" in val):
+                    found_patch = val
+                    break
+                elif isinstance(val, dict):
+                    try:
+                        return extract_raw_patch(val)
+                    except Exception:
+                        pass
+            if found_patch is not None:
+                patch = found_patch
+            else:
+                raise ValueError("Unsupported patch arguments: missing 'input' or 'patch' key")
+    elif isinstance(arguments, str):
+        trimmed = arguments.strip()
+        if trimmed.startswith("{") and trimmed.endswith("}"):
+            try:
+                parsed = json.loads(trimmed)
+                if isinstance(parsed, dict):
+                    return extract_raw_patch(parsed)
+            except Exception:
+                pass
+        if (trimmed.startswith('"') and trimmed.endswith('"')) or (trimmed.startswith("'") and trimmed.endswith("'")):
+            try:
+                parsed = json.loads(trimmed)
+                if isinstance(parsed, str):
+                    return extract_raw_patch(parsed)
+            except Exception:
+                trimmed = trimmed[1:-1]
+        if "\\n" in trimmed and "\n" not in trimmed:
+            trimmed = trimmed.replace("\\n", "\n")
+        patch = trimmed
+    else:
+        raise ValueError("Unsupported patch arguments: expected str or dict")
+
+    if not isinstance(patch, str):
+        raise ValueError("Patch input must be a string")
+
+    if "\\n" in patch and "\n" not in patch:
+        patch = patch.replace("\\n", "\n")
+
+    # Clean leading whitespace/newlines before *** Begin Patch if any
+    start_idx = patch.find("*** Begin Patch")
+    if start_idx == -1:
+        first_marker = -1
+        for marker in ("*** Add File:", "*** Update File:", "*** Delete File:"):
+            m_idx = patch.find(marker)
+            if m_idx != -1 and (first_marker == -1 or m_idx < first_marker):
+                first_marker = m_idx
+        if first_marker != -1:
+            patch = "*** Begin Patch\n" + patch[first_marker:]
+        else:
+            raise ValueError("Invalid patch start marker: must contain '*** Begin Patch'")
+    else:
+        patch = patch[start_idx:]
+
+    end_idx = patch.rfind("*** End Patch")
+    if end_idx == -1:
+        if not patch.endswith("\n"):
+            patch += "\n"
+        patch += "*** End Patch\n"
+    else:
+        after_end = patch[end_idx + len("*** End Patch"):]
+        patch = patch[:end_idx + len("*** End Patch")] + (after_end if after_end.endswith("\n") else "\n")
+    return normalize_patch_text(patch)
+
+
+def extract_raw_custom_tool_input(name: str, arguments: Any) -> str:
+    """
+    Extract raw unescaped input for any custom tool (apply_patch, exec, or arbitrary custom grammar tools).
+    For apply_patch, delegates to extract_raw_patch to validate markers.
+    For other custom tools, extracts raw string or unwraps dict/json.
+    """
+    if name == "apply_patch":
+        return extract_raw_patch(arguments)
+
+    if isinstance(arguments, dict):
+        if "tool_name" in arguments and "arguments" in arguments:
+            return extract_raw_custom_tool_input(name, arguments["arguments"])
+        if "input" in arguments and isinstance(arguments["input"], str):
+            return arguments["input"]
+        if "code" in arguments and isinstance(arguments["code"], str):
+            return arguments["code"]
+        if "script" in arguments and isinstance(arguments["script"], str):
+            return arguments["script"]
+        if "command" in arguments and isinstance(arguments["command"], str):
+            return arguments["command"]
+        if "arguments" in arguments:
+            return extract_raw_custom_tool_input(name, arguments["arguments"])
+        return json.dumps(arguments, ensure_ascii=False)
+    elif isinstance(arguments, str):
+        trimmed = arguments.strip()
+        if (trimmed.startswith("{") and trimmed.endswith("}")) or (trimmed.startswith("[") and trimmed.endswith("]")):
+            try:
+                parsed = json.loads(trimmed)
+                if isinstance(parsed, dict):
+                    return extract_raw_custom_tool_input(name, parsed)
+            except Exception:
+                pass
+        return arguments
+    return str(arguments)
+
+
+def safe_extract_custom_tool_input(name: str, arguments: Any) -> str:
+    """
+    Safely extract custom tool input, guaranteeing valid markers and formatting for apply_patch.
+    Prevents leaking Python dict/JSON string representations into Codex CLI's Rust parser.
+    """
+    try:
+        return extract_raw_custom_tool_input(name, arguments)
+    except Exception:
+        raw = str(arguments)
+        if name == "apply_patch":
+            if "*** Begin Patch" in raw:
+                raw = raw[raw.find("*** Begin Patch"):]
+            elif any(m in raw for m in ("*** Add File:", "*** Update File:", "*** Delete File:")):
+                first = min([raw.find(m) for m in ("*** Add File:", "*** Update File:", "*** Delete File:") if m in raw])
+                raw = "*** Begin Patch\n" + raw[first:]
+            if "*** End Patch" not in raw:
+                if not raw.endswith("\n"):
+                    raw += "\n"
+                raw += "*** End Patch\n"
+            try:
+                return normalize_patch_text(raw)
+            except Exception:
+                return raw
+        return raw
+
+
+def emit_native_custom_tool(
+    name: str,
+    raw_input: str,
+    call_id: str,
+    item_id: Optional[str] = None,
+    output_index: int = 0,
+) -> Generator[str, None, None]:
+    """
+    Emit native Codex custom_tool_call SSE events for any custom tool.
+    This triggers Codex CLI's internal custom tool handler and renders
+    proper output/diffs in the terminal, evaluates approval, and applies locally.
+    NEVER executes on the server side!
+    """
+    item_id = item_id or f"ctc_{int(time.time() * 1000)}"
+    item = {
+        "id": item_id,
+        "type": "custom_tool_call",
+        "call_id": call_id,
+        "name": name,
+        "status": "in_progress",
+        "input": "",
+    }
+
+    # Event 1: response.output_item.added
+    yield (
+        "event: response.output_item.added\n"
+        f"data: {json.dumps({'type': 'response.output_item.added', 'output_index': output_index, 'item': item.copy()}, ensure_ascii=False)}\n\n"
+    )
+
+    # Event 2: response.custom_tool_call_input.delta (line by line streaming)
+    lines = raw_input.splitlines(keepends=True)
+    if not lines and raw_input:
+        lines = [raw_input]
+    for line in lines:
+        delta_obj = {
+            "type": "response.custom_tool_call_input.delta",
+            "item_id": item_id,
+            "call_id": call_id,
+            "output_index": output_index,
+            "delta": line,
+        }
+        yield f"event: response.custom_tool_call_input.delta\ndata: {json.dumps(delta_obj, ensure_ascii=False)}\n\n"
+
+    # Event 3: response.custom_tool_call_input.done
+    done_obj = {
+        "type": "response.custom_tool_call_input.done",
+        "item_id": item_id,
+        "output_index": output_index,
+        "input": raw_input,
+    }
+    yield f"event: response.custom_tool_call_input.done\ndata: {json.dumps(done_obj, ensure_ascii=False)}\n\n"
+
+    # Event 4: response.output_item.done
+    completed_item = dict(item)
+    completed_item["status"] = "completed"
+    completed_item["input"] = raw_input
+    item_done_obj = {
+        "type": "response.output_item.done",
+        "output_index": output_index,
+        "item": completed_item,
+    }
+    yield f"event: response.output_item.done\ndata: {json.dumps(item_done_obj, ensure_ascii=False)}\n\n"
+
+
+def emit_native_apply_patch(
+    patch: str,
+    call_id: str,
+    item_id: Optional[str] = None,
+    output_index: int = 0,
+) -> Generator[str, None, None]:
+    """
+    Emit native Codex custom_tool_call SSE events for apply_patch.
+    Lightweight wrapper delegating to emit_native_custom_tool('apply_patch', ...).
+    """
+    yield from emit_native_custom_tool(
+        name="apply_patch",
+        raw_input=patch,
+        call_id=call_id,
+        item_id=item_id,
+        output_index=output_index,
+    )
+
+
+def emit_native_web_search_call(
+    query: str,
+    call_id: str,
+    item_id: Optional[str] = None,
+    output_index: int = 0,
+    results: Optional[List[Dict[str, Any]]] = None,
+) -> Generator[str, None, None]:
+    """
+    Emit native OpenAI Responses API web_search_call SSE events for Codex CLI.
+    This triggers Codex CLI's internal WebSearchBegin and WebSearchEnd TUI events,
+    rendering the official '🌐 Searching: "<query>"' indicator in the terminal.
+    """
+    item_id = item_id or f"ws_{int(time.time() * 1000)}"
+    action = {
+        "type": "search",
+        "query": query,
+        "queries": [query] if query else [],
+    }
+    item_in_progress = {
+        "id": item_id,
+        "type": "web_search_call",
+        "call_id": call_id,
+        "action": action,
+        "status": "in_progress",
+    }
+
+    # Event 1: response.output_item.added (triggers WebSearchBegin)
+    yield (
+        "event: response.output_item.added\n"
+        f"data: {json.dumps({'type': 'response.output_item.added', 'output_index': output_index, 'item': item_in_progress}, ensure_ascii=False)}\n\n"
+    )
+
+    # Event 2: response.output_item.done (triggers WebSearchEnd)
+    completed_item = {
+        "id": item_id,
+        "type": "web_search_call",
+        "call_id": call_id,
+        "action": action,
+        "status": "completed",
+        "results": results or [],
+    }
+    yield (
+        "event: response.output_item.done\n"
+        f"data: {json.dumps({'type': 'response.output_item.done', 'output_index': output_index, 'item': completed_item}, ensure_ascii=False)}\n\n"
+    )
+
+
+def is_web_search_tool(name: Optional[str]) -> bool:
+    """Check if tool name corresponds to web search."""
+    return name in ("web_search", "search")
+
+
+def extract_search_params(raw_args: Any) -> Tuple[str, str]:
+    """Extract search query string and optional engine preference from raw arguments."""
+    query = ""
+    engine = "auto"
+    if isinstance(raw_args, dict):
+        query = str(raw_args.get("query") or raw_args.get("q") or "").strip()
+        engine = str(raw_args.get("engine") or "auto").strip()
+    elif isinstance(raw_args, str):
+        if raw_args.strip():
+            try:
+                parsed = json.loads(raw_args)
+                if isinstance(parsed, dict):
+                    query = str(parsed.get("query") or parsed.get("q") or "").strip()
+                    engine = str(parsed.get("engine") or "auto").strip()
+                else:
+                    query = raw_args.strip()
+            except Exception:
+                query = raw_args.strip()
+    return query, engine
+
+
+def extract_search_query(raw_args: Any) -> str:
+    """Extract search query string from raw arguments dict or JSON."""
+    q, _ = extract_search_params(raw_args)
+    return q
+
+
+def emit_native_open_page_call(
+    url: str,
+    call_id: str,
+    item_id: Optional[str] = None,
+    output_index: int = 0,
+) -> Generator[str, None, None]:
+    """
+    Emit native OpenAI Responses API web_search_call SSE events for Codex CLI with open_page action.
+    This triggers Codex CLI's internal WebSearchBegin and WebSearchEnd TUI events,
+    rendering the official '🌐 Reading page: "<url>"' indicator in the terminal.
+    """
+    item_id = item_id or f"op_{int(time.time() * 1000)}"
+    action = {
+        "type": "open_page",
+        "url": url,
+    }
+    item_in_progress = {
+        "id": item_id,
+        "type": "web_search_call",
+        "call_id": call_id,
+        "action": action,
+        "status": "in_progress",
+    }
+
+    # Event 1: response.output_item.added (triggers WebSearchBegin -> OpenPage)
+    yield (
+        "event: response.output_item.added\n"
+        f"data: {json.dumps({'type': 'response.output_item.added', 'output_index': output_index, 'item': item_in_progress}, ensure_ascii=False)}\n\n"
+    )
+
+    # Event 2: response.output_item.done (triggers WebSearchEnd)
+    completed_item = {
+        "id": item_id,
+        "type": "web_search_call",
+        "call_id": call_id,
+        "action": action,
+        "status": "completed",
+    }
+    yield (
+        "event: response.output_item.done\n"
+        f"data: {json.dumps({'type': 'response.output_item.done', 'output_index': output_index, 'item': completed_item}, ensure_ascii=False)}\n\n"
+    )
+
+
+def is_web_fetch_tool(name: Optional[str]) -> bool:
+    """Check if tool name corresponds to webpage fetching/reading."""
+    return name in ("web_fetch", "open_page")
+
+
+def _stream_web_search_or_fetch(
+    call_name: str,
+    unwrapped: Dict[str, Any],
+    output_index: int,
+) -> Generator[str, None, None]:
+    """
+    Stream native web_search_call TUI indicator events around the blocking search/fetch call:
+    1. Emit 'in_progress' immediately so the TUI renders the indicator without stalling.
+    2. Execute search/fetch and cache result in INTERCEPTED_TOOL_CACHE.
+    3. Emit 'completed' with results.
+    """
+    from codex.proxy.handler import _cache_intercepted_tool
+
+    if is_web_search_tool(call_name):
+        query, engine = extract_search_params(unwrapped.get("arguments") or unwrapped.get("input") or "")
+        call_id = unwrapped.get("call_id", f"call_ws_{int(time.time() * 1000)}")
+        item_id = unwrapped.get("id", f"ws_{int(time.time() * 1000)}")
+        action = {"type": "search", "query": query, "queries": [query] if query else []}
+        in_prog = {"id": item_id, "type": "web_search_call", "call_id": call_id, "action": action, "status": "in_progress"}
+        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': output_index, 'item': in_prog}, ensure_ascii=False)}\n\n"
+
+        try:
+            from codex.proxy.web_search import execute_web_search, format_search_results_markdown
+            results = execute_web_search(query, engine=engine)
+            if results:
+                md = format_search_results_markdown(results)
+                _cache_intercepted_tool(call_id, md)
+                _cache_intercepted_tool(item_id, md)
+                if call_id.startswith("call_"):
+                    _cache_intercepted_tool(call_id[5:], md)
+        except Exception:
+            results = []
+
+        completed = {"id": item_id, "type": "web_search_call", "call_id": call_id, "action": action, "status": "completed", "results": results or []}
+        yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': output_index, 'item': completed}, ensure_ascii=False)}\n\n"
+    elif is_web_fetch_tool(call_name):
+        url, max_chars = extract_fetch_params(unwrapped.get("arguments") or unwrapped.get("input") or "")
+        call_id = unwrapped.get("call_id", f"call_wf_{int(time.time() * 1000)}")
+        item_id = unwrapped.get("id", f"wf_{int(time.time() * 1000)}")
+        action = {"type": "open_page", "url": url}
+        in_prog = {"id": item_id, "type": "web_search_call", "call_id": call_id, "action": action, "status": "in_progress"}
+        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': output_index, 'item': in_prog}, ensure_ascii=False)}\n\n"
+
+        try:
+            from codex.proxy.web_search import fetch_webpage_content
+            page_md = fetch_webpage_content(url, max_chars=max_chars)
+            _cache_intercepted_tool(call_id, page_md)
+            _cache_intercepted_tool(item_id, page_md)
+            if call_id.startswith("call_"):
+                _cache_intercepted_tool(call_id[5:], page_md)
+        except Exception:
+            pass
+
+        completed = {"id": item_id, "type": "web_search_call", "call_id": call_id, "action": action, "status": "completed"}
+        yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': output_index, 'item': completed}, ensure_ascii=False)}\n\n"
+
+
+def extract_fetch_params(raw_args: Any) -> Tuple[str, int]:
+    """Extract URL and optional max_chars from raw arguments."""
+    url = ""
+    max_chars = 8000
+    if isinstance(raw_args, dict):
+        url = raw_args.get("url") or raw_args.get("target") or ""
+        try:
+            max_chars = int(raw_args.get("max_chars", 8000))
+        except (ValueError, TypeError):
+            max_chars = 8000
+    elif isinstance(raw_args, str):
+        if raw_args.strip():
+            try:
+                parsed = json.loads(raw_args)
+                if isinstance(parsed, dict):
+                    url = parsed.get("url") or parsed.get("target") or ""
+                    try:
+                        max_chars = int(parsed.get("max_chars", 8000))
+                    except (ValueError, TypeError):
+                        max_chars = 8000
+                else:
+                    url = raw_args.strip()
+            except Exception:
+                url = raw_args.strip()
+    return str(url).strip(), max_chars
+
+
+def _normalize_apply_patch_arguments(raw_args: Any) -> str:
+    """
+    Normalize apply_patch arguments to guaranteed valid JSON: {"input": patch_text}.
+    Codex CLI Serde deserializer expects: struct ApplyPatchArgs { input: String }.
+    Handles:
+    - Raw patch text string (e.g. '*** Begin Patch...') -> {"input": raw_text}
+    - Dict with 'input' -> json.dumps(dict)
+    - Dict with 'patch' -> {"input": dict['patch']}
+    - JSON string with 'input' -> as-is
+    - JSON string with 'patch' -> mapped to 'input'
+    - Nested string/dict from call_tool unwrapping
+    """
+    if isinstance(raw_args, dict):
+        if "patch" in raw_args and "input" not in raw_args:
+            return json.dumps({"input": raw_args["patch"]}, ensure_ascii=False)
+        elif "input" in raw_args:
+            return json.dumps(raw_args, ensure_ascii=False)
+        else:
+            return json.dumps(raw_args, ensure_ascii=False)
+    if isinstance(raw_args, str):
+        if not raw_args.strip():
+            return json.dumps({"input": ""}, ensure_ascii=False)
+        try:
+            parsed = json.loads(raw_args)
+            if isinstance(parsed, dict):
+                if "patch" in parsed and "input" not in parsed:
+                    return json.dumps({"input": parsed["patch"]}, ensure_ascii=False)
+                elif "input" in parsed:
+                    return json.dumps(parsed, ensure_ascii=False)
+                return json.dumps(parsed, ensure_ascii=False)
+            elif isinstance(parsed, str):
+                return json.dumps({"input": parsed}, ensure_ascii=False)
+        except Exception:
+            pass
+        # Raw patch text (preserve exact patch grammar and trailing newlines)
+        return json.dumps({"input": raw_args}, ensure_ascii=False)
+    return json.dumps({"input": str(raw_args)}, ensure_ascii=False)
+
+
+def _convert_to_custom_tool_call(item: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Convert a function_call item for a custom tool into
+    a custom_tool_call item that Codex CLI's Rust deserializer expects.
+
+    function_call uses: {"type": "function_call", "name": ..., "arguments": ...}
+    custom_tool_call uses: {"type": "custom_tool_call", "name": ..., "input": ...}
+    """
+    name = item.get("name", "")
+    if not is_custom_tool(name):
+        return item
+
+    raw_args = item.get("input") if "input" in item else item.get("arguments", "")
+    raw_input = safe_extract_custom_tool_input(name, raw_args)
+
+    converted = {
+        "type": "custom_tool_call",
+        "id": item.get("id", f"ctc_{int(time.time() * 1000)}"),
+        "name": name,
+        "call_id": item.get("call_id", item.get("id", f"call_{int(time.time() * 1000)}")),
+        "input": raw_input,
+        "status": item.get("status", "completed"),
+    }
+    return converted
+
+
+GATEWAY_RAW_CALL_CACHE: Dict[str, str] = {}
+GATEWAY_REASONING_CACHE: Dict[str, str] = {}
+RECENT_REASONING_HISTORY: List[str] = []
+_ENV_TIME_CACHE: Dict[str, str] = {}
+
+
+def _unwrap_call_tool(item: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    If the item is a function_call for 'call_tool', unwrap it to the actual
+    target tool.
+    - If target is a custom tool (e.g. apply_patch, exec, or any dynamic custom tool),
+      convert to custom_tool_call with raw extracted input.
+    - Otherwise, convert to standard function_call for the target tool.
+    """
+    t_name = str(item.get("name", ""))
+    if t_name != "call_tool" and not t_name.endswith("__call_tool"):
+        return item
+
+    raw_args = item.get("arguments", "{}")
+    if isinstance(raw_args, str):
+        raw_args = sanitize_json_arguments(raw_args)
+        try:
+            parsed = json.loads(raw_args)
+        except (json.JSONDecodeError, ValueError):
+            return item
+    elif isinstance(raw_args, dict):
+        parsed = raw_args
+    else:
+        return item
+
+    tool_name = str(parsed.get("tool_name", "")).strip().strip("<>`\"'")
+    if "arguments" in parsed:
+        tool_args = parsed.get("arguments", "")
+    else:
+        # Handle flat wrapper args like {"tool_name": "...", "code": "..."}
+        tool_args = {k: v for k, v in parsed.items() if k != "tool_name"}
+
+    if not tool_name and isinstance(tool_args, dict) and tool_args:
+        try:
+            from codex.tools.discovery import GLOBAL_TOOL_REGISTRY
+            arg_keys = set(tool_args.keys())
+            candidates = []
+            for tname, tdef in GLOBAL_TOOL_REGISTRY._tools.items():
+                fn = tdef.get("function") if isinstance(tdef.get("function"), dict) else tdef
+                params = fn.get("parameters") or {}
+                props = set((params.get("properties") or {}).keys())
+                reqs = set(params.get("required") or [])
+                if reqs and reqs.issubset(arg_keys) and arg_keys.issubset(props):
+                    candidates.append(tname)
+            if len(candidates) == 1:
+                tool_name = candidates[0]
+        except Exception:
+            pass
+
+    if not tool_name:
+        return item
+
+    # Cache the raw call_tool arguments for KV cache matching on subsequent turns
+    call_id = item.get("call_id", item.get("id", ""))
+    if call_id:
+        GATEWAY_RAW_CALL_CACHE[call_id] = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, ensure_ascii=False)
+
+    if is_custom_tool(tool_name):
+        raw_input = safe_extract_custom_tool_input(tool_name, tool_args)
+        return {
+            "type": "custom_tool_call",
+            "id": item.get("id", f"ctc_{int(time.time() * 1000)}"),
+            "name": tool_name,
+            "call_id": call_id or f"call_{int(time.time() * 1000)}",
+            "input": raw_input,
+            "status": "completed",
+        }
+    else:
+        # Regular function tool → function_call
+        if isinstance(tool_args, str):
+            try:
+                maybe_dict = json.loads(tool_args)
+                if isinstance(maybe_dict, dict):
+                    tool_args = maybe_dict
+            except Exception:
+                pass
+        if isinstance(tool_args, dict):
+            tool_args = {k: v for k, v in tool_args.items() if k != "tool_name"}
+            args_str = sanitize_json_arguments(tool_args)
+        elif isinstance(tool_args, str):
+            args_str = sanitize_json_arguments(tool_args)
+        else:
+            args_str = "{}"
+        unwrapped = dict(item)
+        unwrapped["type"] = "function_call"
+        unwrapped["name"] = tool_name
+        unwrapped["arguments"] = args_str
+        unwrapped.pop("input", None)
+        return unwrapped
 
 
 def maybe_convert_exec_to_custom_tool(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -200,21 +860,151 @@ def maybe_convert_exec_to_custom_tool(item: Dict[str, Any]) -> Dict[str, Any]:
     return item
 
 
+def _convert_to_tool_search_call(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Convert a function_call for Codex CLI's native `tool_search` into `tool_search_call`."""
+    raw_args = item.get("arguments", "{}")
+    args_dict: Dict[str, Any] = {}
+    if isinstance(raw_args, dict):
+        args_dict = dict(raw_args)
+    elif isinstance(raw_args, str) and raw_args.strip():
+        try:
+            parsed = json.loads(raw_args)
+            if isinstance(parsed, dict):
+                args_dict = parsed
+            else:
+                args_dict = {"query": str(parsed)}
+        except Exception:
+            args_dict = {"query": raw_args.strip()}
+    if "query" not in args_dict:
+        args_dict["query"] = ""
+    elif isinstance(args_dict["query"], str):
+        args_dict["query"] = args_dict["query"].replace("__", " ")
+    return {
+        "type": "tool_search_call",
+        "id": item.get("id") or item.get("call_id") or f"tsc_{int(time.time() * 1000)}",
+        "call_id": item.get("call_id") or item.get("id") or f"call_{int(time.time() * 1000)}",
+        "execution": "client",
+        "arguments": args_dict,
+        "status": "completed",
+    }
+
+
+def process_tool_call_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Unified pipeline to process a function_call item through all transformations:
+    1. Convert exec_command → MCP tool if applicable
+    2. Unwrap call_tool → target tool
+    3. Convert custom tools (apply_patch) → custom_tool_call
+    4. Sanitize JSON arguments for function tools
+    Returns the processed item (may change type from function_call to custom_tool_call).
+    """
+    if not isinstance(item, dict):
+        return item
+
+    # Step 0: Strip stray XML/quote delimiters leaked around tool names (e.g. "web_fetch>")
+    if isinstance(item.get("name"), str):
+        item["name"] = item["name"].strip().strip("<>`\"'")
+
+    # Step 1: Convert exec_command targeting MCP tools
+    if item.get("type") == "function_call":
+        item = maybe_convert_exec_to_custom_tool(item)
+
+    # Step 2: Unwrap call_tool (or hallucinated <ns>__call_tool) to the target tool
+    if item.get("type") == "function_call" and (
+        item.get("name") == "call_tool" or str(item.get("name", "")).endswith("__call_tool")
+    ):
+        item = _unwrap_call_tool(item)
+
+    # Step 2.5: Convert Codex CLI native `tool_search` into `tool_search_call`
+    if item.get("type") == "function_call" and item.get("name") == "tool_search":
+        return _convert_to_tool_search_call(item)
+
+    # Step 3: Convert custom tools (exec, apply_patch) → custom_tool_call
+    if item.get("type") == "function_call" and is_custom_tool(item.get("name", "")):
+        item = _convert_to_custom_tool_call(item)
+
+    # Step 3.5: Handle collaboration & MCP namespaced tools -> canonical name + namespace
+    if item.get("type") == "function_call":
+        item["arguments"] = sanitize_json_arguments(item.get("arguments"))
+        tname = item.get("name") or ""
+        if tname.startswith("mcp__") and tname.count("__") >= 2 and not item.get("namespace"):
+            _, server_name, short_tool = tname.split("__", 2)
+            item["namespace"] = f"mcp__{server_name}"
+            item["name"] = short_tool
+            tname = short_tool
+        elif "__" in tname and not item.get("namespace"):
+            from codex.tools.discovery import GLOBAL_TOOL_REGISTRY
+            prefix, short_tool = tname.split("__", 1)
+            if prefix in getattr(GLOBAL_TOOL_REGISTRY, "_client_namespaces", set()):
+                item["namespace"] = prefix
+                item["name"] = short_tool
+                tname = short_tool
+        if str(item.get("namespace", "")).startswith("mcp__") and "arguments" in item:
+            try:
+                mcp_args = json.loads(item["arguments"]) if isinstance(item["arguments"], str) else item["arguments"]
+                if isinstance(mcp_args, dict) and "tool_name" in mcp_args:
+                    mcp_args.pop("tool_name", None)
+                    item["arguments"] = json.dumps(mcp_args, ensure_ascii=False)
+            except Exception:
+                pass
+        norm = tname.removeprefix("collaboration__").removeprefix("collaboration_").removeprefix("collaboration.")
+        if norm in ("get_agent_status", "agent_status", "status"):
+            norm = "list_agents"
+            try:
+                args_data = json.loads(item.get("arguments") or "{}") if isinstance(item.get("arguments"), str) else (item.get("arguments") or {})
+                prefix = args_data.get("path_prefix") or args_data.get("target") or args_data.get("task_name") or args_data.get("agent")
+                item["arguments"] = json.dumps({"path_prefix": str(prefix)}, ensure_ascii=False) if prefix else "{}"
+            except Exception:
+                item["arguments"] = "{}"
+        if norm in ("spawn_agent", "wait_agent", "send_message", "followup_task", "interrupt_agent", "list_agents"):
+            item["name"] = norm
+            item["namespace"] = "collaboration"
+            if norm == "spawn_agent" and "arguments" in item:
+                try:
+                    args_data = json.loads(item["arguments"]) if isinstance(item["arguments"], str) else item["arguments"]
+                    if isinstance(args_data, dict):
+                        changed = False
+                        if "instruction" in args_data and "message" not in args_data:
+                            args_data["message"] = args_data.pop("instruction")
+                            changed = True
+                        if "task_path" in args_data and "task_name" not in args_data:
+                            args_data["task_name"] = str(args_data.pop("task_path")).split("/")[-1]
+                            changed = True
+                        if isinstance(args_data.get("task_name"), str):
+                            slug = re.sub(r"[^a-z0-9_]+", "_", args_data["task_name"].lower()).strip("_") or "worker"
+                            if slug != args_data["task_name"]:
+                                args_data["task_name"] = slug
+                                changed = True
+                        if changed:
+                            item["arguments"] = json.dumps(args_data, ensure_ascii=False)
+                except Exception:
+                    pass
+
+    # Step 4: Sanitize arguments for regular function tools only
+    if item.get("type") == "function_call":
+        item["arguments"] = sanitize_json_arguments(item.get("arguments"))
+
+    return item
+
+
 def _build_synthetic_msg_done_frames(
     msg_id: str,
     full_text: str,
     phase: Optional[str] = None,
+    output_index: int = 0,
 ) -> str:
     """Build the SSE completion events closing a synthetic thinking assistant message."""
     cpart_done = {
         "type": "response.content_part.done",
         "content_index": 0,
+        "output_index": output_index,
         "item_id": msg_id,
         "part": {"type": "output_text", "text": full_text, "annotations": [], "logprobs": []},
     }
     text_done = {
         "type": "response.output_text.done",
         "content_index": 0,
+        "output_index": output_index,
         "item_id": msg_id,
         "text": full_text,
     }
@@ -227,7 +1017,7 @@ def _build_synthetic_msg_done_frames(
     }
     if phase:
         msg_item["phase"] = phase
-    msg_done = {"type": "response.output_item.done", "item": msg_item}
+    msg_done = {"type": "response.output_item.done", "output_index": output_index, "item": msg_item}
     return (
         f"event: response.output_text.done\ndata: {json.dumps(text_done, ensure_ascii=False)}\n\n"
         f"event: response.content_part.done\ndata: {json.dumps(cpart_done, ensure_ascii=False)}\n\n"
@@ -296,9 +1086,11 @@ def transform_responses_stream(
     sent_divider = False
     synthetic_msg_closed = False
     has_function_call = False
-    upstream_msg_phase = "final_answer"
+    upstream_msg_phase: Optional[str] = None
     reasoning_item_id = None
     accumulated_parts: List[str] = []
+    accumulated_raw_reasoning: List[str] = []
+    buffered_call_tool_id: Optional[str] = None
 
     for event_name, data_json, raw_block in block_iter:
         if not data_json or not isinstance(data_json, dict):
@@ -313,18 +1105,83 @@ def transform_responses_stream(
         if not show_thinking:
             if dtype == "response.reasoning_text.delta":
                 continue
-            if dtype == "response.output_item.done":
-                item = data_json.get("item", {})
-                if isinstance(item, dict) and item.get("type") == "reasoning":
-                    continue
-                if isinstance(item, dict) and item.get("type") == "function_call":
-                    item = maybe_convert_exec_to_custom_tool(item)
-                    item["arguments"] = sanitize_json_arguments(item.get("arguments"))
-                    data_json["item"] = item
             if dtype == "response.output_item.added":
                 item = data_json.get("item", {})
                 if isinstance(item, dict) and item.get("type") == "reasoning":
                     continue
+                if isinstance(item, dict) and ((item.get("type") == "function_call" and item.get("name") in ("call_tool", "web_search", "search")) or is_custom_tool(item.get("name", ""))):
+                    buffered_call_tool_id = item.get("id") or item.get("call_id") or "call_tool_pending"
+                    continue
+                if isinstance(item, dict) and item.get("type") == "function_call":
+                    item = process_tool_call_item(item)
+                    data_json["item"] = item
+                out_idx = data_json.get("output_index")
+                if out_idx is None or out_idx == 0:
+                    data_json["output_index"] = 0
+                yield f"event: response.output_item.added\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
+                continue
+            if dtype == "response.function_call_arguments.delta":
+                if buffered_call_tool_id and (data_json.get("item_id") in (buffered_call_tool_id, None)):
+                    continue
+            if dtype == "response.output_item.done":
+                item = data_json.get("item", {})
+                if isinstance(item, dict) and item.get("type") == "reasoning":
+                    continue
+                is_buffered = buffered_call_tool_id and (item.get("id") == buffered_call_tool_id or item.get("call_id") == buffered_call_tool_id or item.get("name") in ("call_tool", "web_search", "search", "web_fetch", "open_page") or is_custom_tool(item.get("name", "")))
+                if is_buffered or item.get("name") in ("call_tool", "web_search", "search", "web_fetch", "open_page") or is_custom_tool(item.get("name", "")):
+                    buffered_call_tool_id = None
+                    unwrapped = process_tool_call_item(item)
+                    call_name = unwrapped.get("name", "")
+                    if is_web_search_tool(call_name) or is_web_fetch_tool(call_name):
+                        for frame in _stream_web_search_or_fetch(call_name, unwrapped, data_json.get("output_index", 0)):
+                            yield frame
+                        # Fall through to yield standard function_call frames so Codex CLI triggers execution
+                    elif is_custom_tool(call_name):
+                        call_id = unwrapped.get("call_id", f"call_{int(time.time() * 1000)}")
+                        item_id = unwrapped.get("id", f"ctc_{int(time.time() * 1000)}")
+                        raw_args = unwrapped.get("input") if "input" in unwrapped else unwrapped.get("arguments", "")
+                        raw_input = safe_extract_custom_tool_input(call_name, raw_args)
+                        for frame in emit_native_custom_tool(call_name, raw_input, call_id=call_id, item_id=item_id, output_index=data_json.get("output_index", 0)):
+                            yield frame
+                        continue
+                    added_item = dict(unwrapped)
+                    if added_item.get("type") == "function_call":
+                        added_item["arguments"] = ""
+                    elif added_item.get("type") == "custom_tool_call":
+                        added_item["input"] = ""
+                    elif added_item.get("type") == "tool_search_call":
+                        added_item["status"] = "in_progress"
+                    out_idx = data_json.get("output_index", 0)
+                    yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': out_idx, 'item': added_item}, ensure_ascii=False)}\n\n"
+                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': out_idx, 'item': unwrapped}, ensure_ascii=False)}\n\n"
+                    continue
+                if isinstance(item, dict) and item.get("type") in ("function_call", "custom_tool_call", "tool_search_call"):
+                    item = process_tool_call_item(item)
+                    call_name = item.get("name", "")
+                    if is_web_search_tool(call_name) or is_web_fetch_tool(call_name):
+                        for frame in _stream_web_search_or_fetch(call_name, item, data_json.get("output_index", 0)):
+                            yield frame
+                        added_item = dict(item)
+                        if added_item.get("type") == "function_call":
+                            added_item["arguments"] = ""
+                        out_idx = data_json.get("output_index", 0)
+                        yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': out_idx, 'item': added_item}, ensure_ascii=False)}\n\n"
+                        yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': out_idx, 'item': item}, ensure_ascii=False)}\n\n"
+                        continue
+                    if is_custom_tool(call_name):
+                        call_id = item.get("call_id", f"call_{int(time.time() * 1000)}")
+                        item_id = item.get("id", f"ctc_{int(time.time() * 1000)}")
+                        raw_args = item.get("input") if "input" in item else item.get("arguments", "")
+                        raw_input = safe_extract_custom_tool_input(call_name, raw_args)
+                        for frame in emit_native_custom_tool(call_name, raw_input, call_id=call_id, item_id=item_id, output_index=data_json.get("output_index", 0)):
+                            yield frame
+                        continue
+                    data_json["item"] = item
+                out_idx = data_json.get("output_index")
+                if out_idx is None or out_idx == 0:
+                    out_idx = 1
+                yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': out_idx, 'item': item}, ensure_ascii=False)}\n\n"
+                continue
             if dtype in ("response.completed", "response.incomplete"):
                 resp_obj = data_json.get("response", {})
                 if isinstance(resp_obj, dict) and isinstance(resp_obj.get("output"), list):
@@ -333,9 +1190,8 @@ def transform_responses_stream(
                         if isinstance(o, dict):
                             if o.get("type") == "reasoning":
                                 continue
-                            if o.get("type") == "function_call":
-                                o = maybe_convert_exec_to_custom_tool(o)
-                                o["arguments"] = sanitize_json_arguments(o.get("arguments"))
+                            if o.get("type") in ("function_call", "custom_tool_call", "tool_search_call") or o.get("name") == "call_tool":
+                                o = process_tool_call_item(o)
                             new_out.append(o)
                     resp_obj["output"] = new_out
                     data_json["response"] = resp_obj
@@ -359,6 +1215,7 @@ def transform_responses_stream(
                 accumulated_parts.append(header_text)
                 msg_added = {
                     "type": "response.output_item.added",
+                    "output_index": 0,
                     "item": {
                         "id": synthetic_msg_id,
                         "type": "message",
@@ -369,12 +1226,14 @@ def transform_responses_stream(
                 cpart_added = {
                     "type": "response.content_part.added",
                     "content_index": 0,
+                    "output_index": 0,
                     "item_id": synthetic_msg_id,
                     "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []},
                 }
                 header_delta = {
                     "type": "response.output_text.delta",
                     "content_index": 0,
+                    "output_index": 0,
                     "item_id": synthetic_msg_id,
                     "delta": header_text,
                 }
@@ -397,6 +1256,7 @@ def transform_responses_stream(
                         divider_delta = {
                             "type": "response.output_text.delta",
                             "content_index": 0,
+                            "output_index": 0,
                             "item_id": synthetic_msg_id,
                             "delta": div_text,
                         }
@@ -404,9 +1264,41 @@ def transform_responses_stream(
                     # Suppress separate message added event so final answer connects seamlessly
                     continue
 
-            elif item.get("type") == "function_call":
+            elif item.get("type") in ("function_call", "custom_tool_call", "tool_search_call"):
+                # If thinking was streaming and the tool name is already known (not wrapped in call_tool),
+                # emit the tool banner and close the thinking message so Codex CLI flushes it immediately!
+                call_name = item.get("name")
+                if has_thinking and not synthetic_msg_closed and call_name and call_name != "call_tool":
+                    in_reasoning = False
+                    tool_banner = f"\n\n⚙️ **Calling tool:** `{call_name}`...\n\n"
+                    accumulated_parts.append(tool_banner)
+                    tool_delta = {
+                        "type": "response.output_text.delta",
+                        "content_index": 0,
+                        "output_index": 0,
+                        "item_id": synthetic_msg_id,
+                        "delta": tool_banner,
+                    }
+                    full_text = "".join(accumulated_parts)
+                    synthetic_msg_closed = True
+                    if accumulated_raw_reasoning:
+                        raw_think = "".join(accumulated_raw_reasoning).strip()
+                        GATEWAY_REASONING_CACHE[synthetic_msg_id] = raw_think
+                        RECENT_REASONING_HISTORY.append(raw_think)
+                        if len(RECENT_REASONING_HISTORY) > 50:
+                            RECENT_REASONING_HISTORY.pop(0)
+                        call_id = item.get("call_id") or item.get("id")
+                        if call_id:
+                            GATEWAY_REASONING_CACHE[call_id] = raw_think
+                    yield f"event: response.output_text.delta\ndata: {json.dumps(tool_delta, ensure_ascii=False)}\n\n"
+                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase="commentary", output_index=0)
+
+                if has_thinking or item.get("name") in ("call_tool", "search_tools", "web_search", "search") or is_custom_tool(item.get("name", "")):
+                    buffered_call_tool_id = item.get("id") or item.get("call_id") or "call_tool_pending"
+                    continue
                 has_function_call = True
-                item = maybe_convert_exec_to_custom_tool(item)
+                item = process_tool_call_item(item)
+                data_json["item"] = item
                 call_name = item.get("name", "tool")
                 if has_thinking and not synthetic_msg_closed:
                     in_reasoning = False
@@ -415,19 +1307,34 @@ def transform_responses_stream(
                     tool_delta = {
                         "type": "response.output_text.delta",
                         "content_index": 0,
+                        "output_index": 0,
                         "item_id": synthetic_msg_id,
                         "delta": tool_banner,
                     }
                     full_text = "".join(accumulated_parts)
                     synthetic_msg_closed = True
+                    if accumulated_raw_reasoning:
+                        raw_think = "".join(accumulated_raw_reasoning).strip()
+                        GATEWAY_REASONING_CACHE[synthetic_msg_id] = raw_think
+                        RECENT_REASONING_HISTORY.append(raw_think)
+                        if len(RECENT_REASONING_HISTORY) > 50:
+                            RECENT_REASONING_HISTORY.pop(0)
+                        if item and item.get("call_id"):
+                            GATEWAY_REASONING_CACHE[item["call_id"]] = raw_think
                     yield f"event: response.output_text.delta\ndata: {json.dumps(tool_delta, ensure_ascii=False)}\n\n"
-                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=upstream_msg_phase)
+                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase="commentary", output_index=0)
                 ev_prefix = f"event: {event_name}\n" if event_name else ""
                 yield f"{ev_prefix}data: {json.dumps(data_json, ensure_ascii=False)}\n\n"
                 continue
 
+        elif dtype == "response.function_call_arguments.delta":
+            if buffered_call_tool_id and (data_json.get("item_id") in (buffered_call_tool_id, None)):
+                continue
+
         elif dtype == "response.reasoning_text.delta":
             delta_text = data_json.get("delta", "")
+            if delta_text:
+                accumulated_raw_reasoning.append(delta_text)
             if in_reasoning and delta_text:
                 # Suppress accidental tool XML control tags from leaking into visible user thinking
                 delta_text = re.sub(r"</?(?:tool_call|function|parameter)(?:=[^>]+)?>", "", delta_text)
@@ -477,11 +1384,132 @@ def transform_responses_stream(
 
         elif dtype == "response.output_item.done":
             item = data_json.get("item", {})
-            if item.get("type") == "function_call":
+            is_tool = item.get("type") in ("function_call", "custom_tool_call", "tool_search_call") or is_custom_tool(item.get("name", ""))
+            is_buffered = bool(buffered_call_tool_id and (item.get("id") == buffered_call_tool_id or item.get("call_id") == buffered_call_tool_id or is_tool))
+            if is_buffered or (has_thinking and is_tool) or item.get("name") in ("call_tool", "search_tools", "web_search", "search") or is_custom_tool(item.get("name", "")):
+                buffered_call_tool_id = None
                 has_function_call = True
-                item = maybe_convert_exec_to_custom_tool(item)
-                item["arguments"] = sanitize_json_arguments(item.get("arguments"))
+                unwrapped = process_tool_call_item(item)
+                call_name = unwrapped.get("name", "tool")
+                if has_thinking and not synthetic_msg_closed:
+                    in_reasoning = False
+                    tool_banner = f"\n\n⚙️ **Calling tool:** `{call_name}`...\n\n"
+                    accumulated_parts.append(tool_banner)
+                    tool_delta = {
+                        "type": "response.output_text.delta",
+                        "content_index": 0,
+                        "item_id": synthetic_msg_id,
+                        "delta": tool_banner,
+                    }
+                    full_text = "".join(accumulated_parts)
+                    synthetic_msg_closed = True
+                    if accumulated_raw_reasoning:
+                        raw_think = "".join(accumulated_raw_reasoning).strip()
+                        GATEWAY_REASONING_CACHE[synthetic_msg_id] = raw_think
+                        RECENT_REASONING_HISTORY.append(raw_think)
+                        if len(RECENT_REASONING_HISTORY) > 50:
+                            RECENT_REASONING_HISTORY.pop(0)
+                        if unwrapped and unwrapped.get("call_id"):
+                            GATEWAY_REASONING_CACHE[unwrapped["call_id"]] = raw_think
+                    yield f"event: response.output_text.delta\ndata: {json.dumps(tool_delta, ensure_ascii=False)}\n\n"
+                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase="commentary", output_index=0)
+
+                if is_web_search_tool(call_name) or is_web_fetch_tool(call_name):
+                    for frame in _stream_web_search_or_fetch(call_name, unwrapped, data_json.get("output_index", 1)):
+                        yield frame
+                    # Fall through to yield standard function_call frames so Codex CLI triggers execution
+                elif is_custom_tool(call_name):
+                    call_id = unwrapped.get("call_id", f"call_{int(time.time() * 1000)}")
+                    item_id = unwrapped.get("id", f"ctc_{int(time.time() * 1000)}")
+                    raw_args = unwrapped.get("input") if "input" in unwrapped else unwrapped.get("arguments", "")
+                    raw_input = safe_extract_custom_tool_input(call_name, raw_args)
+                    for frame in emit_native_custom_tool(call_name, raw_input, call_id=call_id, item_id=item_id, output_index=data_json.get("output_index", 1)):
+                        yield frame
+                    continue
+
+                added_item = dict(unwrapped)
+                if added_item.get("type") == "function_call":
+                    added_item["arguments"] = ""
+                elif added_item.get("type") == "custom_tool_call":
+                    added_item["input"] = ""
+                elif added_item.get("type") == "tool_search_call":
+                    added_item["status"] = "in_progress"
+                tool_out_idx = data_json.get("output_index")
+                if tool_out_idx is None or tool_out_idx == 0:
+                    tool_out_idx = 1
+                yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': tool_out_idx, 'item': added_item}, ensure_ascii=False)}\n\n"
+                yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': tool_out_idx, 'item': unwrapped}, ensure_ascii=False)}\n\n"
+                continue
+
+            if item.get("type") in ("function_call", "custom_tool_call", "tool_search_call"):
+                has_function_call = True
+                item = process_tool_call_item(item)
+                call_name = item.get("name", "")
+                if is_web_search_tool(call_name):
+                    query, engine = extract_search_params(item.get("arguments") or item.get("input") or "")
+                    call_id = item.get("call_id", f"call_ws_{int(time.time() * 1000)}")
+                    item_id = item.get("id", f"ws_{int(time.time() * 1000)}")
+                    try:
+                        from codex.proxy.web_search import execute_web_search, format_search_results_markdown
+                        from codex.proxy.handler import INTERCEPTED_TOOL_CACHE
+                        results = execute_web_search(query, engine=engine)
+                        if results:
+                            md = format_search_results_markdown(results)
+                            INTERCEPTED_TOOL_CACHE[call_id] = md
+                            INTERCEPTED_TOOL_CACHE[item_id] = md
+                            if call_id.startswith("call_"):
+                                INTERCEPTED_TOOL_CACHE[call_id[5:]] = md
+                    except Exception:
+                        results = []
+                    for frame in emit_native_web_search_call(query, call_id=call_id, item_id=item_id, output_index=data_json.get("output_index", 1), results=results):
+                        yield frame
+                    added_item = dict(item)
+                    if added_item.get("type") == "function_call":
+                        added_item["arguments"] = ""
+                    out_idx = data_json.get("output_index", 1)
+                    yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': out_idx, 'item': added_item}, ensure_ascii=False)}\n\n"
+                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': out_idx, 'item': item}, ensure_ascii=False)}\n\n"
+                    continue
+                if is_web_fetch_tool(call_name):
+                    url, max_chars = extract_fetch_params(item.get("arguments") or item.get("input") or "")
+                    call_id = item.get("call_id", f"call_wf_{int(time.time() * 1000)}")
+                    item_id = item.get("id", f"wf_{int(time.time() * 1000)}")
+                    try:
+                        from codex.proxy.web_search import fetch_webpage_content
+                        from codex.proxy.handler import INTERCEPTED_TOOL_CACHE
+                        page_md = fetch_webpage_content(url, max_chars=max_chars)
+                        INTERCEPTED_TOOL_CACHE[call_id] = page_md
+                        INTERCEPTED_TOOL_CACHE[item_id] = page_md
+                        if call_id.startswith("call_"):
+                            INTERCEPTED_TOOL_CACHE[call_id[5:]] = page_md
+                    except Exception:
+                        pass
+                    for frame in emit_native_open_page_call(url, call_id=call_id, item_id=item_id, output_index=data_json.get("output_index", 1)):
+                        yield frame
+                    added_item = dict(item)
+                    if added_item.get("type") == "function_call":
+                        added_item["arguments"] = ""
+                    out_idx = data_json.get("output_index", 1)
+                    yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': out_idx, 'item': added_item}, ensure_ascii=False)}\n\n"
+                    yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': out_idx, 'item': item}, ensure_ascii=False)}\n\n"
+                    continue
+                if is_custom_tool(call_name):
+                    call_id = item.get("call_id", f"call_{int(time.time() * 1000)}")
+                    item_id = item.get("id", f"ctc_{int(time.time() * 1000)}")
+                    raw_args = item.get("input") if "input" in item else item.get("arguments", "")
+                    try:
+                        raw_input = extract_raw_custom_tool_input(call_name, raw_args)
+                    except Exception:
+                        raw_input = str(raw_args)
+                    for frame in emit_native_custom_tool(call_name, raw_input, call_id=call_id, item_id=item_id, output_index=data_json.get("output_index", 1)):
+                        yield frame
+                    continue
                 data_json["item"] = item
+                out_idx = data_json.get("output_index")
+                if out_idx is None or out_idx == 0:
+                    out_idx = 1
+                yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': out_idx, 'item': item}, ensure_ascii=False)}\n\n"
+                continue
             if item.get("type") == "reasoning" or item.get("id") == reasoning_item_id:
                 in_reasoning = False
                 continue
@@ -492,7 +1520,7 @@ def transform_responses_stream(
                     if not synthetic_msg_closed:
                         synthetic_msg_closed = True
                         full_text = "".join(accumulated_parts)
-                        yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=upstream_msg_phase)
+                        yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=upstream_msg_phase, output_index=0)
                     continue
 
         elif dtype == "response.output_text.delta":
@@ -502,6 +1530,7 @@ def transform_responses_stream(
                     accumulated_parts.append(delta_text)
                     data_json["item_id"] = synthetic_msg_id
                     data_json["content_index"] = 0
+                    data_json["output_index"] = 0
                     yield f"event: response.output_text.delta\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
                 continue
 
@@ -513,28 +1542,47 @@ def transform_responses_stream(
             if has_thinking:
                 resp_obj = data_json.get("response", {})
                 output_list = resp_obj.get("output", []) if isinstance(resp_obj.get("output"), list) else []
-                if any(isinstance(o, dict) and o.get("type") == "function_call" for o in output_list):
+                if any(isinstance(o, dict) and o.get("type") in ("function_call", "custom_tool_call", "tool_search_call") for o in output_list):
                     has_function_call = True
                 else:
                     clean_text, leaked = extract_leaked_tools("".join(accumulated_parts))
+                    if not leaked and accumulated_raw_reasoning:
+                        _, leaked = extract_leaked_tools("".join(accumulated_raw_reasoning))
                     if leaked:
                         has_function_call = True
-                        accumulated_parts = [clean_text]
+                        accumulated_parts = [clean_text] if clean_text else accumulated_parts
                         for tool_name, args_json in leaked:
                             c_id = f"call_{int(time.time() * 1000)}"
-                            output_list.append({
+                            leaked_item = {
                                 "id": f"fc_{int(time.time() * 1000)}",
                                 "type": "function_call",
                                 "status": "completed",
                                 "name": tool_name,
                                 "call_id": c_id,
                                 "arguments": args_json,
-                            })
+                            }
+                            # Process through unified pipeline (handles custom tools)
+                            leaked_item = process_tool_call_item(leaked_item)
+                            output_list.append(leaked_item)
+                            leaked_idx = len(output_list)
+                            added_leaked = dict(leaked_item)
+                            if added_leaked.get("type") == "function_call":
+                                added_leaked["arguments"] = ""
+                            elif added_leaked.get("type") == "custom_tool_call":
+                                added_leaked["input"] = ""
+                            yield f"event: response.output_item.added\ndata: {json.dumps({'type': 'response.output_item.added', 'output_index': leaked_idx, 'item': added_leaked}, ensure_ascii=False)}\n\n"
+                            yield f"event: response.output_item.done\ndata: {json.dumps({'type': 'response.output_item.done', 'output_index': leaked_idx, 'item': leaked_item}, ensure_ascii=False)}\n\n"
                 if not synthetic_msg_closed:
                     synthetic_msg_closed = True
                     full_text = "".join(accumulated_parts)
-                    terminal_phase = upstream_msg_phase or (None if has_function_call else "final_answer")
-                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=terminal_phase)
+                    if accumulated_raw_reasoning:
+                        raw_think = "".join(accumulated_raw_reasoning).strip()
+                        GATEWAY_REASONING_CACHE[synthetic_msg_id] = raw_think
+                        RECENT_REASONING_HISTORY.append(raw_think)
+                        if len(RECENT_REASONING_HISTORY) > 50:
+                            RECENT_REASONING_HISTORY.pop(0)
+                    terminal_phase = "commentary" if has_function_call else (upstream_msg_phase or "final_answer")
+                    yield _build_synthetic_msg_done_frames(synthetic_msg_id, full_text, phase=terminal_phase, output_index=0)
                 else:
                     full_text = "".join(accumulated_parts)
 
@@ -543,39 +1591,47 @@ def transform_responses_stream(
                 for out_item in output_list:
                     if out_item.get("type") == "message":
                         if not found_msg:
+                            resolved_phase = "commentary" if has_function_call else (upstream_msg_phase or out_item.get("phase") or "final_answer")
                             msg_entry = {
                                 "id": synthetic_msg_id,
                                 "type": "message",
                                 "role": "assistant",
                                 "status": "completed",
+                                "phase": resolved_phase,
                                 "content": [{"type": "output_text", "text": full_text, "annotations": [], "logprobs": []}],
                             }
-                            resolved_phase = upstream_msg_phase or out_item.get("phase") or "final_answer"
-                            msg_entry["phase"] = resolved_phase
                             new_output.append(msg_entry)
                             found_msg = True
                     else:
-                        if out_item.get("type") == "function_call":
-                            out_item = maybe_convert_exec_to_custom_tool(out_item)
-                            out_item["arguments"] = sanitize_json_arguments(out_item.get("arguments"))
+                        if out_item.get("type") in ("function_call", "custom_tool_call", "tool_search_call") or out_item.get("name") == "call_tool":
+                            out_item = process_tool_call_item(out_item)
                         new_output.append(out_item)
                 if not found_msg:
+                    resolved_phase = "commentary" if has_function_call else (upstream_msg_phase or "final_answer")
                     msg_entry = {
                         "id": synthetic_msg_id,
                         "type": "message",
                         "role": "assistant",
                         "status": "completed",
+                        "phase": resolved_phase,
                         "content": [{"type": "output_text", "text": full_text, "annotations": [], "logprobs": []}],
                     }
-                    resolved_phase = upstream_msg_phase or (None if has_function_call else "final_answer")
-                    if resolved_phase:
-                        msg_entry["phase"] = resolved_phase
                     new_output.insert(0, msg_entry)
                 resp_obj["output"] = new_output
                 data_json["response"] = resp_obj
                 yield f"event: {dtype}\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
                 return
             else:
+                resp_obj = data_json.get("response", {})
+                if isinstance(resp_obj, dict) and isinstance(resp_obj.get("output"), list):
+                    new_out = []
+                    for o in resp_obj["output"]:
+                        if isinstance(o, dict):
+                            if o.get("type") in ("function_call", "custom_tool_call", "tool_search_call") or o.get("name") == "call_tool":
+                                o = process_tool_call_item(o)
+                        new_out.append(o)
+                    resp_obj["output"] = new_out
+                    data_json["response"] = resp_obj
                 yield f"event: {dtype}\ndata: {json.dumps(data_json, ensure_ascii=False)}\n\n"
                 return
 

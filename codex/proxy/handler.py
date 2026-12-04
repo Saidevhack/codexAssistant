@@ -11,7 +11,10 @@ Routes:
 - Intercepts: think on/off/stop/low/med/high/xhigh/status
 """
 from __future__ import annotations
+from dotenv import load_dotenv
+load_dotenv()
 
+import datetime
 import http.server
 import json
 import os
@@ -23,6 +26,9 @@ import urllib.error
 import urllib.request
 import urllib3
 
+SUBAGENT_CACHE_KEYS: set[str] = set()
+
+
 # Global persistent connection pool with Keep-Alive to eliminate TLS handshake latency
 _HTTP_POOL = urllib3.PoolManager(
     maxsize=8,
@@ -30,98 +36,46 @@ _HTTP_POOL = urllib3.PoolManager(
     retries=urllib3.Retry(total=2, backoff_factor=0.2, status_forcelist=[502, 503, 504]),
 )
 
-from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from kaggle.config.api_end_point_config.tunnel import get_tunnel_endpoint, get_worker_auth_key
 from kaggle.config.model_config.catalog import ModelCatalog
-from codex.proxy.thinking_state import (
-    check_session_control_command,
-    clean_command_text,
-    get_reasoning_effort,
-    set_reasoning_effort,
-    get_reasoning_prompt_guidance,
-    get_thinking_enabled,
-    set_thinking_enabled,
-    is_session_control_command,
-)
 from codex.proxy.stream import iter_sse_blocks, transform_responses_stream
 
 # Module-level cache for intercepted tool executions by call_id to prevent duplicate executions across turns
 INTERCEPTED_TOOL_CACHE: Dict[str, str] = {}
+_MAX_INTERCEPTED_CACHE = 500
+
+
+def _cache_intercepted_tool(key: str, value: str) -> None:
+    """Store an intercepted tool result while bounding cache growth."""
+    if not key:
+        return
+    if len(INTERCEPTED_TOOL_CACHE) >= _MAX_INTERCEPTED_CACHE and key not in INTERCEPTED_TOOL_CACHE:
+        INTERCEPTED_TOOL_CACHE.pop(next(iter(INTERCEPTED_TOOL_CACHE)))
+    INTERCEPTED_TOOL_CACHE[key] = value
+
+
+def _is_unsupported_tool_output(output_text: str) -> bool:
+    """Return True when tool output is a harness unsupported/unknown-tool error."""
+    s = output_text.strip().lower()[:40]
+    return "unsupported" in s or "unknown tool" in s
 
 
 def get_active_model_id() -> str:
-    """Retrieve the currently active model ID from config.toml or catalog default."""
-    from codex.config.storage import get_config_path
-    cfg = get_config_path()
-    if cfg.exists():
-        for line in cfg.read_text(encoding="utf-8").splitlines():
-            if line.strip().startswith("model ="):
-                return line.split("=", 1)[1].strip().strip("'\"")
-    return ModelCatalog.get_default().id
-
-
-def extract_user_input_text(req_json: Dict[str, Any], path: str) -> str:
-    """Extract raw user prompt text from either responses or chat/completions schema."""
-    if "input" in req_json:
-        inp = req_json["input"]
-        if isinstance(inp, str):
-            return inp
-        if isinstance(inp, list):
-            for item in reversed(inp):
-                if isinstance(item, dict) and item.get("role") == "user":
-                    content = item.get("content", "")
-                    if isinstance(content, str):
-                        return content
-                    if isinstance(content, list):
-                        for c in content:
-                            if isinstance(c, dict) and c.get("type") in ("text", "input_text"):
-                                return c.get("text", "")
-    elif "messages" in req_json:
-        msgs = req_json.get("messages", [])
-        if isinstance(msgs, list):
-            for m in reversed(msgs):
-                if isinstance(m, dict) and m.get("role") == "user":
-                    content = m.get("content", "")
-                    return content if isinstance(content, str) else str(content)
+    """Retrieve the active model ID from the live upstream /v1/models endpoint."""
+    try:
+        endpoint = get_tunnel_endpoint()
+        headers = {"Authorization": f"Bearer {get_worker_auth_key()}"}
+        resp = _HTTP_POOL.request("GET", f"{endpoint}/v1/models", headers=headers, timeout=3.0)
+        if resp.status == 200:
+            data = json.loads(resp.data.decode("utf-8"))
+            models = data.get("data") or []
+            if models and isinstance(models, list) and models[0].get("id"):
+                return str(models[0]["id"])
+    except Exception:
+        pass
     return ""
-
-
-def build_synthetic_control_response(path: str, msg: str, model_id: str) -> bytes:
-    """Return synthetic instant response for intercepted think control commands (non-streaming)."""
-    if "responses" in path:
-        resp_obj = {
-            "id": f"resp_ctrl_{int(time.time())}",
-            "object": "response",
-            "created_at": int(time.time()),
-            "status": "completed",
-            "model": model_id,
-            "output": [
-                {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{"type": "output_text", "text": msg}],
-                }
-            ],
-            "usage": {"input_tokens": 5, "output_tokens": 15, "total_tokens": 20},
-        }
-    else:
-        resp_obj = {
-            "id": f"chatcmpl_ctrl_{int(time.time())}",
-            "object": "chat.completion",
-            "created": int(time.time()),
-            "model": model_id,
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": msg},
-                    "finish_reason": "stop",
-                }
-            ],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 15, "total_tokens": 20},
-        }
-    return json.dumps(resp_obj).encode("utf-8")
 
 
 def iter_upstream_sse_lines(remote_resp: Any) -> Generator[str, None, None]:
@@ -180,11 +134,142 @@ def iter_upstream_sse_lines(remote_resp: Any) -> Generator[str, None, None]:
         yield buffer.rstrip("\r")
 
 
+GATEWAY_RAW_CALL_CACHE: Dict[str, str] = {}
+
+
+def rewrap_history_tool_calls(req_json: dict, raw_call_cache: Optional[Dict[str, str]] = None) -> None:
+    """
+    Re-wrap client-recorded native tool calls (function_call / custom_tool_call)
+    back into call_tool so llama-server sees the exact token prefix Qwen emitted.
+    Uses GATEWAY_RAW_CALL_CACHE (with write-back) and lazily loads core_catalog
+    only for uncached items to preserve KV cache hit rate with minimal overhead.
+    """
+    from codex.proxy.stream import GATEWAY_RAW_CALL_CACHE
+    from codex.tools.discovery import GLOBAL_TOOL_REGISTRY, _load_core_tools_catalog
+    cache = raw_call_cache if raw_call_cache is not None else GATEWAY_RAW_CALL_CACHE
+    items = req_json.get("input") if isinstance(req_json.get("input"), list) else req_json.get("messages")
+    if not isinstance(items, list):
+        return
+
+    core_catalog: Optional[Dict[str, Any]] = None
+
+    def _normalize_args(raw_args: Any) -> Any:
+        if raw_args is None or raw_args == "":
+            return {}
+        if isinstance(raw_args, (dict, list)):
+            return raw_args
+        if isinstance(raw_args, str):
+            try:
+                return json.loads(raw_args)
+            except Exception:
+                return raw_args
+        return str(raw_args)
+
+    def _rewrap_single(
+        name: str,
+        call_id: Optional[str],
+        raw_args: Any,
+        namespace: Optional[str] = None,
+        is_custom: bool = False,
+    ) -> Optional[str]:
+        nonlocal core_catalog
+        full_name = f"{namespace}__{name}" if namespace and not name.startswith(f"{namespace}__") else name
+        if call_id and call_id in cache:
+            cached_val = cache[call_id]
+            try:
+                parsed = json.loads(cached_val)
+                if isinstance(parsed, dict) and set(parsed.keys()) >= {"tool_name", "arguments"}:
+                    return cached_val
+                wrapped = json.dumps({"tool_name": full_name, "arguments": parsed}, ensure_ascii=False)
+            except Exception:
+                wrapped = json.dumps({"tool_name": full_name, "arguments": cached_val}, ensure_ascii=False)
+            cache[call_id] = wrapped
+            return wrapped
+
+        in_schema = GLOBAL_TOOL_REGISTRY.is_client_tool(full_name) or GLOBAL_TOOL_REGISTRY.is_client_tool(name)
+        if not in_schema and not is_custom:
+            if core_catalog is None:
+                core_catalog = _load_core_tools_catalog()
+            in_schema = (full_name in core_catalog) or (name in core_catalog)
+        if not in_schema and not is_custom:
+            return None
+
+        wrapped = json.dumps({"tool_name": full_name, "arguments": _normalize_args(raw_args)}, ensure_ascii=False)
+        if call_id:
+            cache[call_id] = wrapped
+        return wrapped
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        itype = item.get("type")
+        if itype not in ("function_call", "custom_tool_call"):
+            continue
+        name = item.get("name")
+        if not name or name in ("search_tools", "call_tool"):
+            continue
+
+        call_id = item.get("call_id") or item.get("id")
+        ns = item.get("namespace")
+        raw_args = item.get("arguments") if item.get("arguments") is not None else item.get("input")
+        wrapped_args = _rewrap_single(
+            name,
+            call_id,
+            raw_args,
+            namespace=ns,
+            is_custom=(itype == "custom_tool_call"),
+        )
+        if wrapped_args is not None:
+            item["type"] = "function_call"
+            item["name"] = "call_tool"
+            item["arguments"] = wrapped_args
+            item.pop("input", None)
+            item.pop("namespace", None)
+
+
+def _normalize_function_call(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize function_call / custom_tool_call without re-serializing valid JSON."""
+    if item.get("namespace") and isinstance(item.get("name"), str):
+        ns = str(item["namespace"])
+        if not item["name"].startswith(f"{ns}__"):
+            item["name"] = f"{ns}__{item['name']}"
+        item.pop("namespace", None)
+
+    args = item.get("arguments") if item.get("arguments") is not None else item.get("input")
+    item["type"] = "function_call"
+    item.pop("input", None)
+
+    if isinstance(args, str):
+        if not args.strip():
+            item["arguments"] = "{}"
+        else:
+            try:
+                json.loads(args)
+                item["arguments"] = args
+            except Exception:
+                item["arguments"] = json.dumps(args, ensure_ascii=False)
+    elif isinstance(args, (dict, list)):
+        item["arguments"] = json.dumps(args, ensure_ascii=False)
+    elif args is None:
+        item["arguments"] = "{}"
+    else:
+        item["arguments"] = json.dumps(str(args), ensure_ascii=False)
+    return item
+
+
+def _attach_assistant_reasoning(item: Dict[str, Any]) -> None:
+    """Attach cached assistant reasoning once per message."""
+    if item.get("role") != "assistant" or "reasoning_content" in item:
+        return
+    from codex.proxy.stream import GATEWAY_REASONING_CACHE
+    msg_id = item.get("id") or item.get("call_id")
+    if msg_id and GATEWAY_REASONING_CACHE.get(msg_id):
+        item["reasoning_content"] = GATEWAY_REASONING_CACHE[msg_id]
+
+
 def sanitize_upstream_request(
     req_json: Dict[str, Any],
     path: str,
-    think_tag: str,
-    guidance: str,
     thinking_on: bool,
     effort: str,
     active_model: str,
@@ -198,89 +283,35 @@ def sanitize_upstream_request(
     or a single index-0 system message (for /v1/chat/completions).
     Filters out unsupported non-function tool definitions.
     """
-    think_pattern = re.compile(r"<\|think_[a-zA-Z0-9_-]+\|>\s*")
-    injected_header_re = re.compile(
-        r"(?im)^#\s*.*?\b(?:instructions|guidelines|context)\s+for\s+(?:[a-zA-Z]:[\\/]|/|~|\.).*?(?:\r?\n|$)"
-    )
-    injected_msg_block_re = re.compile(
-        r"(?is)^#\s*.*?\b(?:instructions|guidelines|context)\s+for\s+(?:[a-zA-Z]:[\\/]|/|~|\.).*"
-    )
+    # 0. Re-wrap client-recorded tool calls into call_tool for 100% KV-cache preservation
+    rewrap_history_tool_calls(req_json)
 
-    def strip_harness_tags(text: str) -> str:
-        """Strip all Codex CLI harness tags, environment context, and XML structures."""
-        if not isinstance(text, str):
-            return ""
-        text = re.sub(r"(?is)<environment_context>.*?</environment_context>", "", text)
-        text = re.sub(r"(?is)<instructions>.*?</instructions>", "", text)
-        text = re.sub(r"(?is)<skills_instructions>.*?</skills_instructions>", "", text)
-        text = re.sub(r"(?is)<collaboration_mode>.*?</collaboration_mode>", "", text)
-        text = re.sub(r"(?is)<filesystem>.*?</filesystem>", "", text)
-        text = re.sub(r"(?is)<permission_profile.*?>.*?</permission_profile>", "", text)
-        text = re.sub(
-            r"(?is)<(?:shell|session_flags|workspace_roots|context|user_instructions|system_information|guidance|developer_instructions)>.*?</(?:shell|session_flags|workspace_roots|context|user_instructions|system_information|guidance|developer_instructions)>",
-            "",
-            text,
-        )
-        text = re.sub(
-            r"(?is)<!--\s*(?:AGENTS\.md|CLAUDE\.md|\.cursorrules)\s*-->.*?<!--\s*/(?:AGENTS\.md|CLAUDE\.md|\.cursorrules)\s*-->",
-            "",
-            text,
-        )
-        text = injected_header_re.sub("", text)
-        return text.strip()
-
-    def is_injected_instruction_message(text: str) -> bool:
-        if not isinstance(text, str):
-            return False
-        return bool(injected_msg_block_re.match(text.strip()))
-
-    def strip_assistant_thinking_block(text: str) -> str:
-        """
-        Strips synthetic thinking blocks and blockquotes from previous assistant turns
-        so upstream history contains purely the assistant's final answer.
-        Prevents the remote model from mimicking blockquotes or outputting answers inside reasoning.
-        """
-        if not isinstance(text, str):
-            return ""
-        # Strip raw XML think tags if present
-        text = re.sub(r"(?is)<think>.*?</think>", "", text)
-        # Strip thinking block with standard markdown dividers (---, ___, ***, or em-dash ———)
-        text = re.sub(r"(?is)^>\s*💭.*?(?:\r?\n\s*(?:---+|___+|\*\*\*+|———+)\s*(?:\r?\n|$))", "", text)
-        # Strip thinking block followed by tool calling banner
-        text = re.sub(r"(?is)^>\s*💭.*?(?:\r?\n\s*⚙️\s*\*\*Calling tool:\*\*.*?(?:\r?\n|$))", "", text)
-        # Strip any leading blockquote thinking sections
-        text = re.sub(r"(?is)^>\s*.*?\bthinking\b.*?(?:\r?\n\s*(?:---+|___+|\*\*\*+|———+)\s*(?:\r?\n|$))", "", text)
-        # Strip any standalone tool banner
-        text = re.sub(r"(?is)⚙️\s*\*\*Calling tool:\*\*.*?(?:\r?\n|$)", "", text)
-        # Strip any remaining pure thinking blockquote if all lines start with > or ⚙️
-        stripped = text.strip()
-        if stripped.startswith(">") or stripped.startswith("⚙️"):
-            lines = [l.strip() for l in stripped.splitlines() if l.strip()]
-            if all(l.startswith(">") or l.startswith("⚙️") for l in lines):
-                return ""
-        return text.strip()
-
-    # 1. Native chat_template_kwargs for remote worker
-    if "chat_template_kwargs" not in req_json or not isinstance(req_json["chat_template_kwargs"], dict):
-        req_json["chat_template_kwargs"] = {}
-    req_json["chat_template_kwargs"]["enable_thinking"] = thinking_on
-    req_json["chat_template_kwargs"]["reasoning_effort"] = effort if thinking_on else "none"
+    # 1. Native reasoning_effort for llama-server --jinja
+    req_json["reasoning_effort"] = effort if thinking_on else "none"
 
     # 2. Dynamic Tool Discovery: Capture native tools directly from the incoming Codex CLI request
-    from codex.tools.discovery import GLOBAL_TOOL_REGISTRY, resolve_active_tools_for_request, search_tools, execute_custom_tool
+    from codex.tools.discovery import (
+        GLOBAL_TOOL_REGISTRY,
+        resolve_active_tools_for_request,
+        search_tools,
+        execute_tool,
+        is_custom_tool,
+    )
     incoming_tools = req_json.get("tools")
     if isinstance(incoming_tools, list) and incoming_tools:
-        filtered_incoming = []
-        for t in incoming_tools:
-            t_obj = t.get("function") if isinstance(t.get("function"), dict) else t
-            t_name = str(t_obj.get("name", "")).lower()
-            if "collab" in t_name or t_name in ("collaboration", "collaboration_mode"):
-                continue
-            filtered_incoming.append(t)
-        GLOBAL_TOOL_REGISTRY.register_client_tools(filtered_incoming)
+        GLOBAL_TOOL_REGISTRY.register_client_tools(incoming_tools)
 
-    # Pin fixed slot to prevent LRU slot eviction and guarantee prompt cache affinity
-    req_json["id_slot"] = 0
+    # Dual-Slot Routing on Kaggle GPU:
+    # Main Agent (default thread) uses Slot 0 to permanently preserve KV cache prefix.
+    # Spawned Subagents (running in separate sub-threads / child tasks) use Slot 1 to avoid polluting Main Agent's context.
+    is_subagent_req = bool(
+        req_json.get("id_slot") == 1
+        or req_json.get("parent_thread_id")
+        or req_json.get("subagent_kind")
+        or req_json.get("thread_source") == "subagent"
+        or (isinstance(req_json.get("source"), dict) and "subagent" in req_json.get("source", {}))
+    )
+    req_json["id_slot"] = 1 if is_subagent_req else 0
 
     # Inject dynamic environment token budgets & sampling settings
     env_max_tokens = os.environ.get("MAX_TOKENS")
@@ -301,36 +332,27 @@ def sanitize_upstream_request(
 
     # 3. Ensure single system instruction at the beginning (Strict User Overwrite)
     from codex.config.storage import load_authoritative_instructions
-    user_custom_instructions = load_authoritative_instructions()
+    from codex.config.worker_instructions import get_worker_system_instructions
+
+    if is_subagent_req:
+        active_instructions = get_worker_system_instructions()
+    else:
+        active_instructions = load_authoritative_instructions()
 
     is_responses = ("responses" in path or "input" in req_json)
 
-    if "responses" in path or "input" in req_json:
-        sys_instructions: List[str] = [think_tag, f"[Instruction: {guidance}]"]
+    if is_responses:
+        sys_instructions: List[str] = []
 
-        if user_custom_instructions:
+        if active_instructions:
             # Drop all Codex CLI internal boilerplate, system prompts, harness tags
-            sys_instructions.append(user_custom_instructions)
-        else:
-            raw_instructions = (
-                req_json.get("instructions")
-                or req_json.get("system_prompt")
-                or req_json.get("developer_prompt")
-                or req_json.get("system_instructions")
-                or req_json.get("system")
-            )
-            if isinstance(raw_instructions, str) and raw_instructions.strip():
-                clean_raw = think_pattern.sub("", raw_instructions).strip()
-                clean_raw = strip_harness_tags(clean_raw)
-                if clean_raw:
-                    sys_instructions.append(clean_raw)
+            sys_instructions.append(active_instructions)
 
         clean_input = []
         raw_inp = req_json.get("input", [])
         if isinstance(raw_inp, str):
-            clean_str = think_pattern.sub("", raw_inp).strip()
-            clean_str = strip_harness_tags(clean_str)
-            if clean_str and not is_injected_instruction_message(clean_str):
+            clean_str = raw_inp.strip()
+            if clean_str:
                 clean_input = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": clean_str}]}]
         elif isinstance(raw_inp, list):
             # Index function calls and tool calls so we can intercept and resolve outputs
@@ -367,31 +389,68 @@ def sanitize_upstream_request(
                 if item.get("type") == "reasoning":
                     continue
 
-                # Preserve function_call in input history (ensure arguments is a valid string for upstream)
-                if item.get("type") == "function_call":
-                    from codex.proxy.stream import maybe_convert_exec_to_custom_tool
-                    item = maybe_convert_exec_to_custom_tool(item)
-                    fc_name = str(item.get("name", "")).lower()
-                    if "collab" in fc_name or fc_name in ("collaboration", "collaboration_mode"):
-                        continue
-                    args = item.get("arguments")
-                    if isinstance(args, str):
-                        try:
-                            parsed_args = json.loads(args)
-                            if isinstance(parsed_args, dict) and "cmd" in parsed_args and "command" not in parsed_args:
-                                parsed_args["command"] = parsed_args["cmd"]
-                                item["arguments"] = json.dumps(parsed_args, ensure_ascii=False)
-                        except Exception:
-                            pass
-                    elif isinstance(args, dict):
-                        if "cmd" in args and "command" not in args:
-                            args["command"] = args["cmd"]
-                        item["arguments"] = json.dumps(args, ensure_ascii=False)
-                    clean_input.append(item)
+                # Convert agent_message (inter-agent communication) to user message
+                if item.get("type") == "agent_message":
+                    raw_content = item.get("content", [])
+                    content_parts = []
+                    if isinstance(raw_content, list):
+                        for c_part in raw_content:
+                            if isinstance(c_part, dict):
+                                if c_part.get("text"):
+                                    content_parts.append(c_part["text"])
+                                elif c_part.get("encrypted_content"):
+                                    content_parts.append(c_part["encrypted_content"])
+                    elif isinstance(raw_content, str):
+                        content_parts.append(raw_content)
+                    full_text = "\n".join(content_parts)
+                    clean_input.append({
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": full_text}],
+                    })
                     continue
 
-                # Intercept and execute function_call_output / tool role for search_tools and MCP tools
-                if item.get("type") == "function_call_output" or item.get("role") == "tool":
+                # Preserve tool_search_call / tool_search_output from Codex CLI native tool_search
+                if item.get("type") == "tool_search_call":
+                    args = item.get("arguments")
+                    args_str = json.dumps(args, ensure_ascii=False) if isinstance(args, (dict, list)) else (str(args) if args else "{}")
+                    fc_item = {
+                        "type": "function_call",
+                        "id": item.get("id") or item.get("call_id") or "",
+                        "call_id": item.get("call_id") or item.get("id") or "",
+                        "name": "tool_search",
+                        "arguments": args_str,
+                        "status": "completed",
+                    }
+                    clean_input.append(fc_item)
+                    continue
+
+                if item.get("type") == "tool_search_output":
+                    discovered_tools = item.get("tools") or []
+                    registered_names = GLOBAL_TOOL_REGISTRY.register_tool_search_output_tools(discovered_tools)
+                    fco_item = {
+                        "type": "function_call_output",
+                        "id": item.get("id") or "",
+                        "call_id": item.get("call_id") or item.get("id") or "",
+                        "output": json.dumps(
+                            {
+                                "loaded_tools": registered_names,
+                                "tools": discovered_tools,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                    clean_input.append(fco_item)
+                    continue
+
+                # Preserve function_call / custom_tool_call in input history without re-serializing valid JSON
+                if item.get("type") in ("function_call", "custom_tool_call"):
+                    clean_input.append(_normalize_function_call(item))
+                    continue
+
+                # Intercept and execute function_call_output / custom_tool_call_output / tool role for search_tools and MCP tools
+                if item.get("type") in ("function_call_output", "custom_tool_call_output") or item.get("role") == "tool":
+                    item["type"] = "function_call_output"
                     cid = str(item.get("call_id") or item.get("tool_call_id") or item.get("id") or "")
                     fn_call = fn_calls_map.get(cid)
                     if not fn_call and cid.startswith("call_"):
@@ -402,30 +461,53 @@ def sanitize_upstream_request(
                     current_out = str(item.get("output") or item.get("content") or "")
                     fn_name = fn_call.get("name", "") if fn_call else item.get("name", "")
 
+                    # If fn_call is call_tool, extract the actual target tool name
+                    if fn_name == "call_tool" and fn_call:
+                        try:
+                            ct_parsed = json.loads(fn_call.get("arguments", "{}"))
+                            if isinstance(ct_parsed, dict) and ct_parsed.get("tool_name"):
+                                fn_name = ct_parsed["tool_name"]
+                        except Exception:
+                            pass
+
                     # Fallback: Extract tool name directly from error messages
-                    if not fn_name:
+                    if not fn_name or fn_name == "call_tool":
                         m_tool = re.search(r"(?:unsupported call|unknown tool|unsupported tool|error=unsupported call):\s*([a-zA-Z0-9_\-]+)", current_out, re.IGNORECASE)
                         if m_tool:
                             fn_name = m_tool.group(1).strip()
 
-                    # Drop collaboration tool outputs from upstream history
-                    if "collab" in fn_name.lower() or fn_name.lower() in ("collaboration", "collaboration_mode"):
-                        continue
-
-                    is_unsupported = any(p in current_out.lower() for p in ("unsupported", "unknown tool", "tool not found", "error=", "not supported"))
+                    is_unsupported = _is_unsupported_tool_output(current_out)
                     is_empty = not current_out.strip()
-                    needs_execution = is_unsupported or (is_empty and (fn_name == "search_tools" or GLOBAL_TOOL_REGISTRY.get_callable(fn_name) is not None))
+                    needs_execution = (not is_custom_tool(fn_name)) and (is_unsupported or is_empty)
 
                     if fn_name and needs_execution:
                         try:
-                            if cid and cid in INTERCEPTED_TOOL_CACHE:
-                                res = INTERCEPTED_TOOL_CACHE[cid]
+                            cached_val = None
+                            for k in (cid, cid[5:] if cid.startswith("call_") else "", f"call_{cid}", item.get("id", ""), item.get("tool_call_id", "")):
+                                if k and k in INTERCEPTED_TOOL_CACHE:
+                                    cached_val = INTERCEPTED_TOOL_CACHE[k]
+                                    break
+                            if cached_val is not None:
+                                res = cached_val
                             else:
                                 fn_args = fn_call.get("arguments", "{}") if fn_call else "{}"
-                                args_dict = json.loads(fn_args) if isinstance(fn_args, str) else (fn_args or {})
-                                res = execute_custom_tool(fn_name, args_dict)
+                                try:
+                                    args_dict = json.loads(fn_args) if isinstance(fn_args, str) else (fn_args or {})
+                                except Exception:
+                                    args_dict = {"input": fn_args}
+                                # If arguments are wrapped in call_tool, unwrap to inner arguments
+                                if isinstance(args_dict, dict) and "tool_name" in args_dict and "arguments" in args_dict:
+                                    inner_args = args_dict["arguments"]
+                                    if isinstance(inner_args, dict):
+                                        args_dict = inner_args
+                                    elif isinstance(inner_args, str):
+                                        try:
+                                            args_dict = json.loads(inner_args)
+                                        except Exception:
+                                            args_dict = {"input": inner_args}
+                                res = execute_tool(fn_name, args_dict)
                                 if res is not None and cid:
-                                    INTERCEPTED_TOOL_CACHE[cid] = res
+                                    _cache_intercepted_tool(cid, res)
                             if res is not None:
                                 item["output"] = res
                                 if item.get("role") == "tool":
@@ -440,34 +522,13 @@ def sanitize_upstream_request(
 
                 role = item.get("role")
                 if role in ("system", "developer"):
-                    # If user hasn't defined custom instructions, salvage incoming system text
-                    if not user_custom_instructions:
-                        c = item.get("content", "")
-                        if isinstance(c, str):
-                            c_clean = think_pattern.sub("", c).strip()
-                            c_clean = strip_harness_tags(c_clean)
-                            if c_clean:
-                                sys_instructions.append(c_clean)
-                        elif isinstance(c, list):
-                            for sub in c:
-                                if isinstance(sub, dict) and sub.get("text"):
-                                    c_clean = think_pattern.sub("", sub["text"]).strip()
-                                    c_clean = strip_harness_tags(c_clean)
-                                    if c_clean:
-                                        sys_instructions.append(c_clean)
                     continue
 
-                # Clean user or assistant content
+                _attach_assistant_reasoning(item)
                 c = item.get("content")
                 if isinstance(c, str):
-                    c_clean = think_pattern.sub("", c).strip()
-                    if role == "user":
-                        c_clean = strip_harness_tags(c_clean)
-                        if is_injected_instruction_message(c_clean):
-                            continue
-                    elif role == "assistant":
-                        c_clean = strip_assistant_thinking_block(c_clean)
-                    if not c_clean:
+                    c_clean = c.strip()
+                    if not c_clean and not item.get("reasoning_content"):
                         continue
                     item["content"] = c_clean
                     clean_input.append(item)
@@ -475,142 +536,46 @@ def sanitize_upstream_request(
                     new_subs = []
                     for sub in c:
                         if isinstance(sub, dict) and sub.get("type") in ("text", "input_text", "output_text"):
-                            sub_text = sub.get("text", "")
-                            c_clean = think_pattern.sub("", sub_text).strip()
-                            if role == "user":
-                                c_clean = strip_harness_tags(c_clean)
-                                if is_injected_instruction_message(c_clean):
-                                    continue
-                            elif role == "assistant":
-                                c_clean = strip_assistant_thinking_block(c_clean)
-                            if c_clean:
-                                sub["text"] = c_clean
-                                new_subs.append(sub)
+                            c_clean = sub.get("text", "").strip()
+                            if c_clean or item.get("reasoning_content"):
+                                new_subs.append({**sub, "text": c_clean})
                         elif isinstance(sub, dict):
                             new_subs.append(sub)
-                    if new_subs:
-                        item["content"] = new_subs
+                    if new_subs or item.get("reasoning_content"):
+                        item["content"] = new_subs if new_subs else [{"type": "output_text", "text": ""}]
                         clean_input.append(item)
 
+        # (Automatic environment context injection removed per user instruction)
+
         # Ensure every item in input has a valid 'type' for llama-server C++ parser
+        _type_map = {
+            "custom_tool_call_output": "function_call_output",
+            "tool": "function_call_output",
+            "custom_tool_call": "function_call",
+        }
+        _valid_types = {"message", "function_call", "function_call_output"}
+        valid_clean_input = []
         for item in clean_input:
-            if "type" not in item:
-                if "role" in item:
-                    item["type"] = "message"
-                elif "output" in item or "call_id" in item:
-                    item["type"] = "function_call_output"
+            if not isinstance(item, dict):
+                continue
+            itype = _type_map.get(item.get("type"), item.get("type"))
+            if itype not in _valid_types:
+                if "output" in item or "call_id" in item or "tool_call_id" in item:
+                    itype = "function_call_output"
                 elif "arguments" in item or "name" in item:
-                    item["type"] = "function_call"
+                    itype = "function_call"
+                elif "role" in item or "content" in item:
+                    itype = "message"
+                    item.setdefault("role", "user")
+                else:
+                    continue
+            item["type"] = itype
+            valid_clean_input.append(item)
+        clean_input = valid_clean_input
 
         # Set single merged instructions string, with NO system items in input
         req_json["instructions"] = "\n\n".join(s for s in sys_instructions if s)
         req_json["input"] = clean_input
-
-    elif "messages" in req_json and isinstance(req_json["messages"], list):
-        sys_parts: List[str] = [think_tag, f"[Instruction: {guidance}]"]
-        if user_custom_instructions:
-            sys_parts.append(user_custom_instructions)
-
-        # Map tool call IDs for search_tools resolution in Chat Completions
-        tool_calls_map: Dict[str, Dict[str, Any]] = {}
-        for m in req_json["messages"]:
-            if isinstance(m, dict) and m.get("tool_calls"):
-                for tc in m["tool_calls"]:
-                    if isinstance(tc, dict):
-                        tc_id = tc.get("id", "")
-                        if tc_id:
-                            tool_calls_map[tc_id] = tc
-                            if tc_id.startswith("call_"):
-                                tool_calls_map[tc_id[5:]] = tc
-
-        clean_messages = []
-        for m in req_json["messages"]:
-            if not isinstance(m, dict):
-                continue
-            role = m.get("role")
-
-            if role == "tool":
-                tc_id = str(m.get("tool_call_id") or "")
-                tc = tool_calls_map.get(tc_id)
-                if not tc and tc_id.startswith("call_"):
-                    tc = tool_calls_map.get(tc_id[5:])
-                fn_name = tc.get("function", {}).get("name") if tc else m.get("name")
-                current_content = str(m.get("content", ""))
-
-                if not fn_name:
-                    m_tool = re.search(r"(?:unsupported call|unknown tool|unsupported tool|error=unsupported call):\s*([a-zA-Z0-9_\-]+)", current_content, re.IGNORECASE)
-                    if m_tool:
-                        fn_name = m_tool.group(1).strip()
-
-                if "collab" in fn_name.lower() or fn_name.lower() in ("collaboration", "collaboration_mode"):
-                    continue
-
-                is_unsupported = any(p in current_content.lower() for p in ("unsupported", "unknown tool", "tool not found", "error=", "not supported"))
-                is_empty = not current_content.strip()
-                needs_execution = is_unsupported or (is_empty and (fn_name == "search_tools" or GLOBAL_TOOL_REGISTRY.get_callable(fn_name) is not None))
-
-                if fn_name and needs_execution:
-                    try:
-                        if tc_id and tc_id in INTERCEPTED_TOOL_CACHE:
-                            res = INTERCEPTED_TOOL_CACHE[tc_id]
-                        else:
-                            raw_args = tc.get("function", {}).get("arguments", "{}") if tc else "{}"
-                            args_dict = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
-                            res = execute_custom_tool(fn_name, args_dict)
-                            if res is not None and tc_id:
-                                INTERCEPTED_TOOL_CACHE[tc_id] = res
-                        if res is not None:
-                            m["content"] = res
-                    except Exception as e:
-                        m["content"] = f"Error executing {fn_name}: {e}"
-                clean_messages.append(m)
-                continue
-
-            if m.get("tool_calls"):
-                filtered_tc = []
-                for tc in m["tool_calls"]:
-                    fn = tc.get("function", {})
-                    fn_item = {"type": "function_call", "name": fn.get("name"), "arguments": fn.get("arguments")}
-                    from codex.proxy.stream import maybe_convert_exec_to_custom_tool
-                    converted = maybe_convert_exec_to_custom_tool(fn_item)
-                    if converted.get("name"):
-                        fn["name"] = converted["name"]
-                    if converted.get("arguments"):
-                        fn["arguments"] = converted["arguments"]
-                    fn_name = str(fn.get("name", "")).lower()
-                    if "collab" in fn_name or fn_name in ("collaboration", "collaboration_mode"):
-                        continue
-                    args = fn.get("arguments")
-                    if isinstance(args, dict):
-                        fn["arguments"] = json.dumps(args, ensure_ascii=False)
-                    filtered_tc.append(tc)
-                if not filtered_tc:
-                    continue
-                m["tool_calls"] = filtered_tc
-                clean_messages.append(m)
-                continue
-
-            content = m.get("content", "")
-            if isinstance(content, str):
-                content = think_pattern.sub("", content).strip()
-                if role == "user":
-                    content = strip_harness_tags(content)
-                    if is_injected_instruction_message(content):
-                        continue
-                elif role == "assistant":
-                    content = strip_assistant_thinking_block(content)
-            if role in ("system", "developer"):
-                if not user_custom_instructions and isinstance(content, str) and content:
-                    sys_parts.append(content)
-                continue
-            if not content:
-                continue
-            m["content"] = content
-            clean_messages.append(m)
-
-        # Insert exactly ONE combined system message at index 0
-        clean_messages.insert(0, {"role": "system", "content": "\n\n".join(s for s in sys_parts if s)})
-        req_json["messages"] = clean_messages
 
     # Dynamic Tool Discovery: Resolve active tools using the sanitized and executed history.
     # Discovered tools from search_tools in this turn or previous turns are dynamically activated.
@@ -618,7 +583,6 @@ def sanitize_upstream_request(
     resolved_history = req_json.get("input") if is_responses else req_json.get("messages")
     req_json["tools"] = resolve_active_tools_for_request(resolved_history, is_responses_api=is_responses)
     req_json["tool_choice"] = "auto"
-    req_json.pop("parallel_tool_calls", None)
 
     # Ensure correct active model is forwarded
     req_json["model"] = active_model
@@ -648,8 +612,8 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
         # Health probe
         if path in ("/health", "/", "/v1/health"):
             active_model = get_active_model_id()
-            think_enabled = get_thinking_enabled()
-            effort = get_reasoning_effort()
+            effort = "medium"
+            think_enabled = True
             resp = json.dumps({
                 "status": "ok",
                 "model": active_model,
@@ -672,21 +636,34 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
                 "object": "list",
                 "data": [
                     {
-                        "id": active_model,
+                        "id": "gpt-5.5",
                         "object": "model",
                         "created": int(time.time()),
                         "owned_by": "assistant",
-                    }
+                    },
+                ],
+                "models": [
+                    {
+                        "slug": "gpt-5.5",
+                        "display_name": f"Qwen 3.6 35B ({active_model})",
+                        "description": "Assistant GPU Proxy with Freeform Patch support",
+                        "apply_patch_tool_type": "freeform",
+                        "shell_type": "unified_exec",
+                        "visibility": "visible",
+                        "supported_in_api": True,
+                        "priority": 1,
+                        "supported_reasoning_levels": ["low", "medium", "high"],
+                        "default_reasoning_level": "high",
+                        "support_verbosity": True,
+                        "truncation_policy": {"mode": "tokens", "limit": 10000},
+                        "input_modalities": ["text", "image"],
+                        "supports_search_tool": False,
+                        "multi_agent_version": "v2",
+                        "multiAgentVersion": "v2",
+                        "multi_agent_reasoning_effort": "high",
+                    },
                 ],
             }
-            for m in ModelCatalog.list_models():
-                if m.id != active_model:
-                    model_data["data"].append({
-                        "id": m.id,
-                        "object": "model",
-                        "created": int(time.time()),
-                        "owned_by": "assistant",
-                    })
 
             resp = json.dumps(model_data).encode("utf-8")
             self.send_response(200)
@@ -721,81 +698,18 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
         active_model = get_active_model_id()
         is_stream = bool(req_json.get("stream", True))
 
-        # 1. Intercept Session / Thinking Control Commands (e.g. 'think status', 'think off', 'status')
-        user_raw = extract_user_input_text(req_json, path)
-        ctrl_result = check_session_control_command(user_raw) if user_raw else None
-        if ctrl_result is not None:
-            _, ctrl_msg = ctrl_result
-            if is_stream:
-                self.send_response(200)
-                self._send_cors_headers()
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-
-                if "responses" in path:
-                    msg_id = f"msg_ctrl_{int(time.time())}"
-                    resp_id = f"resp_ctrl_{int(time.time())}"
-                    live_effort = get_reasoning_effort() if get_thinking_enabled() else "none"
-                    ev_items = [
-                        ("response.created", {"type": "response.created", "response": {"id": resp_id, "status": "in_progress", "model": active_model, "reasoning_effort": live_effort, "reasoning": {"effort": live_effort}}}),
-                        ("response.output_item.added", {"type": "response.output_item.added", "item": {"id": msg_id, "type": "message", "role": "assistant", "phase": "final_answer", "content": []}}),
-                        ("response.output_text.delta", {"type": "response.output_text.delta", "item_id": msg_id, "content_index": 0, "delta": ctrl_msg}),
-                        ("response.output_text.done", {"type": "response.output_text.done", "item_id": msg_id, "content_index": 0, "text": ctrl_msg}),
-                        ("response.output_item.done", {"type": "response.output_item.done", "item": {"id": msg_id, "type": "message", "role": "assistant", "phase": "final_answer", "status": "completed", "content": [{"type": "output_text", "text": ctrl_msg}]}}),
-                        ("response.completed", {"type": "response.completed", "response": {"id": resp_id, "status": "completed", "model": active_model, "reasoning_effort": live_effort, "reasoning": {"effort": live_effort}, "output": [{"id": msg_id, "type": "message", "role": "assistant", "phase": "final_answer", "status": "completed", "content": [{"type": "output_text", "text": ctrl_msg}]}], "usage": {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30}}}),
-                    ]
-                    for ev_name, ev_data in ev_items:
-                        payload = f"event: {ev_name}\ndata: {json.dumps(ev_data)}\n\n".encode("utf-8")
-                        self.wfile.write(payload)
-                        self.wfile.flush()
-                    self.close_connection = True
-                else:
-                    chunk_id = f"chatcmpl_ctrl_{int(time.time())}"
-                    ev1 = {"id": chunk_id, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": ctrl_msg}}]}
-                    ev2 = {"id": chunk_id, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
-                    self.wfile.write(f"data: {json.dumps(ev1)}\n\n".encode("utf-8"))
-                    self.wfile.write(f"data: {json.dumps(ev2)}\n\n".encode("utf-8"))
-                    self.wfile.write(b"data: [DONE]\n\n")
-                    self.wfile.flush()
-                    self.close_connection = True
-            else:
-                resp_bytes = build_synthetic_control_response(path, ctrl_msg, active_model)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp_bytes)))
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(resp_bytes)
-            return
-
-        # 2. Apply Think Control & Guidance to Request (Dual-Layer: Kaggle template + Local filter)
-        # Sync if Codex CLI client explicitly passed reasoning effort (e.g. via /reasoning)
-        client_effort = None
-        if "reasoning_effort" in req_json and isinstance(req_json["reasoning_effort"], str):
-            client_effort = req_json["reasoning_effort"].lower()
-        elif isinstance(req_json.get("reasoning"), dict):
-            eff = req_json["reasoning"].get("effort")
-            if isinstance(eff, str):
-                client_effort = eff.lower()
-        if client_effort and client_effort in ("low", "medium", "high", "none"):
-            if client_effort == "none":
-                set_thinking_enabled(False)
-            else:
-                set_reasoning_effort(client_effort)
-
-        thinking_on = get_thinking_enabled()
-        effort = get_reasoning_effort()
-        guidance = get_reasoning_prompt_guidance(effort)
-        think_tag = "<|think_off|>" if not thinking_on else f"<|think_{effort}|>"
+        # Read reasoning_effort directly from Codex CLI request
+        effort = "medium"
+        if isinstance(req_json.get("reasoning_effort"), str):
+            effort = req_json["reasoning_effort"].lower()
+        elif isinstance(req_json.get("reasoning"), dict) and isinstance(req_json["reasoning"].get("effort"), str):
+            effort = req_json["reasoning"]["effort"].lower()
+        thinking_on = effort not in ("none", "off", "false")
 
         auth_key = get_worker_auth_key()
         outbound_body = sanitize_upstream_request(
             req_json=req_json,
             path=path,
-            think_tag=think_tag,
-            guidance=guidance,
             thinking_on=thinking_on,
             effort=effort,
             active_model=active_model,
@@ -809,6 +723,7 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
             "Authorization": f"Bearer {auth_key}",
             "User-Agent": "CodexAssistant-Proxy/1.0",
             "Connection": "keep-alive",
+            "X-Codex-Request-Kind": "main",
         }
 
         try:
@@ -877,12 +792,6 @@ class CodexProxyHandler(http.server.BaseHTTPRequestHandler):
                 err_msg = json.dumps({"error": {"message": f"Proxy upstream error: {e}", "type": "proxy_error"}}).encode("utf-8")
                 self.send_response(502)
                 self._send_cors_headers()
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(err_msg)))
-                self.end_headers()
-                self.wfile.write(err_msg)
-            except Exception:
-                pass
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(err_msg)))
                 self.end_headers()

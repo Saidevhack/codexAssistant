@@ -1,71 +1,93 @@
-# ============================================================
-# Codex Dedicated Profile Configuration
-# Targets the local CodexAssistant GPU Proxy (127.0.0.1:8000).
-# Keeps official ~/.codex/config.toml completely clean.
-# ============================================================
 suppress_unstable_features_warning = true
-model = "gpt-4o"
+model = "gpt-5.5"
 model_provider = "assistant-gpu-proxy"
 model_reasoning_effort = "low"
 model_context_window = 115200
 model_auto_compact_token_limit = 101376
-tool_output_token_limit = 4000
+tool_output_token_limit = 16000
+
+[agents]
+enabled = true
+
+[features]
+multi_agent_v2 = true
+subagent_thread_environments = true
+runtime_agent_instances = true
+default_mode_request_user_input = true
+
+[tools.update_plan]
+enabled = true
+
+[tools.experimental_request_user_input]
+enabled = true
+
+[windows]
+sandbox = "elevated"
 
 [model_providers.assistant-gpu-proxy]
 name = "CodexAssistant Dual-T4 GPU Proxy"
 base_url = "http://127.0.0.1:8000/v1"
 wire_api = "responses"
 
-[features]
-multi_agent = false
-multi_agent_v2 = false
-subagent_thread_environments = false
-runtime_agent_instances = false
-
-[windows]
-sandbox = "elevated"
-
 [marketplaces.openai-bundled]
 source_type = "local"
-source = '\\?\C:\Users\teja9\.codex\.tmp\bundled-marketplaces\openai-bundled'
+source = "\\\\?\\C:\\Users\\teja9\\.codex\\.tmp\\bundled-marketplaces\\openai-bundled"
 
 [marketplaces.openai-primary-runtime]
 source_type = "local"
-source = '\\?\C:\Users\teja9\.cache\codex-runtimes\codex-primary-runtime\plugins\openai-primary-runtime'
+source = "\\\\?\\C:\\Users\\teja9\\.cache\\codex-runtimes\\codex-primary-runtime\\plugins\\openai-primary-runtime"
 
 [plugins."codex-app-tools@openai-bundled"]
-enabled = true
+enabled = false
 
 [plugins."visualize@openai-bundled"]
-enabled = true
+enabled = false
 
 [plugins."documents@openai-primary-runtime"]
-enabled = true
+enabled = false
 
 [plugins."pdf@openai-primary-runtime"]
-enabled = true
+enabled = false
 
 [plugins."spreadsheets@openai-primary-runtime"]
-enabled = true
+enabled = false
 
 [plugins."presentations@openai-primary-runtime"]
-enabled = true
+enabled = false
 
 [plugins."template-creator@openai-primary-runtime"]
-enabled = true
+enabled = false
 
 [plugins."browser@openai-bundled"]
 enabled = true
 
 [plugins."unified-computer-use@openai-bundled"]
-enabled = true
+enabled = false
 
 [plugins."chrome@openai-bundled"]
 enabled = true
 
 [plugins."computer-use@openai-bundled"]
-enabled = true
+enabled = false
 
+[mcp_servers.node_repl]
+args = []
+command = "C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node_repl.exe"
+env_vars = [ "BROWSER_USE_ACCESS_EXECUTOR_ID", "BROWSER_USE_ACCESS_PIPE_PATH", "BROWSER_USE_ACCESS_VERIFYING_IDENTITY", "CODEX_WINDOWS_REGISTERED_CORE",]
+startup_timeout_sec = 120
 
-
-
+[mcp_servers.node_repl.env]
+NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS = "1000"
+NODE_REPL_NODE_MODULE_DIRS = "C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node_modules"
+NODE_REPL_NODE_PATH = "C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node.exe"
+NODE_REPL_TRUSTED_CODE_PATHS = "C:\\Users\\teja9\\.codex;C:\\Users\\teja9\\AppData\\Roaming\\Assistant;C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node_modules"
+BROWSER_USE_AVAILABLE_BACKENDS = "chrome,iab,mcpapps"
+BROWSER_USE_SECURITY_MODE = "disabled-for-local-testing"
+BROWSER_USE_TINYSKY_ENABLED = "1"
+NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER = ""
+NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME = ""
+BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
+BROWSER_USE_CODEX_APP_VERSION = "26.1027.30824"
+NODE_REPL_TRUSTED_SERVICES = "{\"browser\":\"C:/Users/teja9/.codex/plugins/cache/openai-bundled/browser/26.1027.30824/scripts/browser-service.mjs\",\"sky\":\"@oai/sky/service\"}"
+NODE_REPL_UNTRUSTED_ENV_ALLOWLIST = "CODEX_WINDOWS_REGISTERED_CORE"
+NODE_REPL_INSTRUCTIONS_USE_CASE_COMPUTER_USE = ""

@@ -324,7 +324,7 @@ def whatsapp_get_chat_history(chat_jid: str, limit: int = 20) -> str:
         sender = "Me" if m.get("fromMe") else (m.get("sender", "Them"))
         ts = m.get("timestamp", 0)
         time_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M") if ts else ""
-        text = str(m.get("text", ""))[:250]
+        text = str(m.get("text", ""))
         lines.append(f"- **[{time_str}]** `{sender}`: {text}")
 
     return "\n".join(lines)

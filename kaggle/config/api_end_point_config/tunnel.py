@@ -203,6 +203,8 @@ def resolve_live_endpoint() -> Tuple[bool, str, str, Optional[str]]:
 
 def get_tunnel_endpoint() -> str:
     """Convenience getter returning currently configured URL or localhost fallback."""
+    if os.environ.get("REMOTE_TUNNEL_URL"):
+        return os.environ["REMOTE_TUNNEL_URL"].strip().rstrip("/")
     env = find_env_file()
     if env and env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():

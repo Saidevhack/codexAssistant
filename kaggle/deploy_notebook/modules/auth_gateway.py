@@ -202,12 +202,13 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
             return False, 400, "INVALID_REQUEST", f"Malformed JSON request: {str(e)}"
 
         counter_url = f"http://127.0.0.1:{self.upstream_port}/v1/chat/completions/input_tokens"
+        output_cap = int(os.environ.get("RESERVED_OUTPUT_TOKENS", os.environ.get("MAX_TOKENS", 8192)))
         try:
             validate_before_proxy(
                 payload,
                 counter=lambda p: count_using_local_llama_server(p, url=counter_url, timeout=10.0),
                 context_limit=self.max_context_tokens,
-                output_cap=2048,
+                output_cap=output_cap,
                 parallel_slots=1,
             )
             return True, 200, "", None

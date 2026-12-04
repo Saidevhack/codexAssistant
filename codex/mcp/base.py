@@ -12,14 +12,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import urllib.error
-import urllib.request
+import urllib3
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from kaggle.config.api_end_point_config.tunnel import get_tunnel_endpoint, get_worker_auth_key
 from codex.config.storage import get_appdata_dir
+
+_MCP_HTTP_POOL = urllib3.PoolManager(maxsize=4, retries=False)
 
 
 def generate_task_uuid7(prefix: str = "subtask") -> str:
@@ -115,28 +116,33 @@ def call_remote_gpu_slot(
             payload["id_slot"] = slot
 
         try:
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                if resp.status == 200:
-                    body = json.loads(resp.read().decode("utf-8"))
-                    choices = body.get("choices", [])
-                    if choices:
-                        msg = choices[0].get("message", {})
-                        content = msg.get("content", "")
-                        if not content and msg.get("reasoning_content"):
-                            content = msg["reasoning_content"]
-                        return True, content.strip()
-                    return False, "Error: Upstream returned empty choices."
-                last_error = f"HTTP status {resp.status}"
-        except urllib.error.HTTPError as e:
+            resp = _MCP_HTTP_POOL.request(
+                "POST",
+                url,
+                body=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                timeout=timeout,
+            )
+            if resp.status == 200:
+                body = json.loads(resp.data.decode("utf-8"))
+                choices = body.get("choices", [])
+                if choices:
+                    msg = choices[0].get("message", {})
+                    content = msg.get("content", "")
+                    if not content and msg.get("reasoning_content"):
+                        content = msg["reasoning_content"]
+                    return True, content.strip()
+                return False, "Error: Upstream returned empty choices."
+
             err_body = ""
             try:
-                err_body = e.read().decode("utf-8", errors="replace")[:200]
+                err_body = resp.data.decode("utf-8", errors="replace")[:200]
             except Exception:
                 pass
-            last_error = f"HTTP Error {e.code}: {e.reason} ({err_body})"
-            if e.code == 503:
+            last_error = f"HTTP Error {resp.status}: ({err_body})"
+            if resp.status == 503:
                 continue
+            return False, last_error
         except Exception as e:
             last_error = f"Connection failed to remote worker: {str(e)}"
             if "timed out" in str(e).lower():

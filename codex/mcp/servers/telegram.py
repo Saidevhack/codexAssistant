@@ -271,7 +271,7 @@ def telegram_get_updates(limit: int = 10) -> str:
             "sender": sender_name,
             "chat_id": chat_id,
             "date": date_str,
-            "text": text[:300] + ("..." if len(text) > 300 else ""),
+            "text": text,
         })
 
     lines = [f"📥 **Recent Telegram Messages ({len(new_messages)})**:"]
@@ -465,11 +465,10 @@ def telegram_search_history(
         sender = itm.get("sender_name") or ("Bot" if itm.get("direction") == "outbound" else "User")
         c_id = itm.get("chat_id", "")
         text = str(itm.get("text", ""))
-        text_preview = text[:300] + ("..." if len(text) > 300 else "")
 
         lines.append(
             f"- **[{time_display}]** `{direction}` **{sender}** (Chat: `{c_id}`):\n"
-            f"  {text_preview}"
+            f"  {text}"
         )
 
     return "\n".join(lines)

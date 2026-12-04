@@ -211,17 +211,19 @@ def _scrape_bing_fallback(query: str, max_results: int = 6) -> List[Dict[str, st
 @app.tool()
 def web_search(
     query: str,
-    engine: str = "google",
+    engine: str = "auto",
     max_results: int = 6,
+    topic: str = "general",
 ) -> str:
     """
-    Search the web for up-to-date documentation, technical solutions, error messages, or articles.
+    Search the web for technical documentation, articles, coding solutions, error messages, or news.
     Returns clean titles, destination URLs, and snippets without HTML tags or session bloat.
 
     Parameters:
     - query: The search query string.
-    - engine: Search engine preference ('google', 'duckduckgo', 'yahoo', 'bing', 'brave', or 'auto').
+    - engine: Search engine preference ('auto', 'google', 'duckduckgo', 'yahoo', 'bing', 'brave').
     - max_results: Maximum number of diverse search results to return (default: 6, max: 15).
+    - topic: Search topic domain - 'general' (default for docs, tech, code) or 'news' (for latest headlines and breaking updates).
     """
     raw_query = query.strip()
     if not raw_query:
@@ -230,10 +232,10 @@ def web_search(
     warnings.filterwarnings("ignore", category=RuntimeWarning)
     engine_pref = engine.strip().lower()
     max_count = max(1, min(15, max_results))
+    topic_pref = topic.strip().lower()
 
-    # Clean advanced search syntax that might disrupt query parsing
-    clean_query = re.sub(r"site:([^\s]+)", r"\1", raw_query)
-    clean_query = re.sub(r"\b(OR|AND|NOT)\b", " ", clean_query)
+    # Normalize query without destroying useful domain/site qualifiers
+    clean_query = re.sub(r"\b(OR|AND|NOT)\b", " ", raw_query)
     clean_query = re.sub(r"\s+", " ", clean_query).strip()
 
     auth_paths = {"/login", "/signin", "/auth", "/oauth", "/sso", "/saml", "/adfs"}
@@ -245,32 +247,51 @@ def web_search(
         if engine_pref in ("yahoo", "duckduckgo", "brave", "mojeek"):
             backend_choice = engine_pref
 
-        try:
-            with _silence_search_noise():
-                ddgs_inst = DDGS()
-                initial_items = [
-                    it for it in ddgs_inst.text(clean_query, backend=backend_choice, max_results=max_count * 3)
-                    if isinstance(it, dict) and it.get("href")
-                ]
-            is_collapsed, matched_token = _check_brand_collapse(initial_items, clean_query)
-            if is_collapsed and matched_token:
-                tokens = clean_query.split()
-                shifted_query = " ".join(w for w in tokens if w.lower() != matched_token) + " " + matched_token
-                try:
-                    with _silence_search_noise():
-                        shifted_items = [
-                            it for it in ddgs_inst.text(shifted_query, backend=backend_choice, max_results=max_count * 3)
-                            if isinstance(it, dict) and it.get("href")
-                        ]
-                    is_shifted_collapsed, _ = _check_brand_collapse(shifted_items, shifted_query)
-                    if shifted_items and not is_shifted_collapsed:
-                        raw_items = shifted_items
-                except Exception:
-                    pass
-            if not raw_items and initial_items:
-                raw_items = initial_items
-        except Exception:
-            pass
+        # News mode requested explicitly via topic parameter
+        if topic_pref == "news":
+            try:
+                with _silence_search_noise():
+                    ddgs_inst = DDGS()
+                    news_raw = list(ddgs_inst.news(clean_query, max_results=max_count * 2))
+                for n_it in news_raw:
+                    if isinstance(n_it, dict):
+                        n_href = n_it.get("url") or n_it.get("href")
+                        n_title = n_it.get("title")
+                        n_body = n_it.get("body") or n_it.get("snippet", "")
+                        n_date = n_it.get("date", "")
+                        if n_href and n_title:
+                            snippet_text = f"[{n_date}] {n_body}" if n_date else n_body
+                            raw_items.append({"title": n_title, "href": n_href, "body": snippet_text})
+            except Exception:
+                pass
+
+        if not raw_items:
+            try:
+                with _silence_search_noise():
+                    ddgs_inst = DDGS()
+                    initial_items = [
+                        it for it in ddgs_inst.text(clean_query, backend=backend_choice, max_results=max_count * 3)
+                        if isinstance(it, dict) and it.get("href")
+                    ]
+                is_collapsed, matched_token = _check_brand_collapse(initial_items, clean_query)
+                if is_collapsed and matched_token:
+                    tokens = clean_query.split()
+                    shifted_query = " ".join(w for w in tokens if w.lower() != matched_token) + " " + matched_token
+                    try:
+                        with _silence_search_noise():
+                            shifted_items = [
+                                it for it in ddgs_inst.text(shifted_query, backend=backend_choice, max_results=max_count * 3)
+                                if isinstance(it, dict) and it.get("href")
+                            ]
+                        is_shifted_collapsed, _ = _check_brand_collapse(shifted_items, shifted_query)
+                        if shifted_items and not is_shifted_collapsed:
+                            raw_items = shifted_items
+                    except Exception:
+                        pass
+                if not raw_items and initial_items:
+                    raw_items = initial_items
+            except Exception:
+                pass
 
     # 2. Bing fallback if DDGS returned zero/few results or suffered brand collapse
     valid_items = [it for it in raw_items if it.get("href")]
@@ -312,7 +333,7 @@ def web_search(
 
         domain_counts[root_domain] += 1
         seen_urls.add(l)
-        results.append(f"• Title: {t}\n  Source: {l}\n  Snippet: {s[:300]}")
+        results.append(f"• Title: {t}\n  Source: {l}\n  Snippet: {s}")
         if len(results) >= max_count:
             break
 
@@ -416,9 +437,9 @@ def web_fetch(
         text = re.sub(r"[ \t]+", " ", text)
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
 
-        # 4. Anti-Bloat Partitioning
+        # 4. Anti-Bloat Partitioning (Surgical size to prevent LLM prompt blowup)
         partition_num = max(1, int(partition))
-        chunk_size = 6000
+        chunk_size = 2000
         total_chunks = max(1, (len(text) + chunk_size - 1) // chunk_size)
         start_idx = (partition_num - 1) * chunk_size
         end_idx = start_idx + chunk_size

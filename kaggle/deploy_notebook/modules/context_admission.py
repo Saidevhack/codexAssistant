@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-from typing import Any, Callable, Mapping
+import os
+from typing import Any, Callable, Mapping, Optional
 from urllib.request import Request, urlopen
 
 
@@ -37,8 +38,27 @@ class AdmissionResult:
         return self.context_limit - self.input_tokens - self.reserved_output_tokens
 
 
-def effective_output_reserve(payload: Mapping[str, Any], *, default: int = 2048, max_allowed: int = 2048) -> int:
+def get_system_output_cap() -> int:
+    """Retrieve system maximum output token limit dynamically from environment without hardcoding."""
+    try:
+        return int(os.environ.get("RESERVED_OUTPUT_TOKENS", os.environ.get("MAX_TOKENS", 8192)))
+    except (ValueError, TypeError):
+        return 8192
+
+
+def effective_output_reserve(
+    payload: Mapping[str, Any],
+    *,
+    default: Optional[int] = None,
+    max_allowed: Optional[int] = None,
+) -> int:
     """Reserve actual request output capacity; reject unbounded / excessive requests."""
+    cap = get_system_output_cap()
+    if default is None:
+        default = min(4096, cap)
+    if max_allowed is None:
+        max_allowed = cap
+
     if 'max_tokens' in payload and 'max_completion_tokens' in payload:
         raise AdmissionError('Specify only one completion limit')
     value = payload.get('max_completion_tokens', payload.get('max_tokens', default))
@@ -57,11 +77,13 @@ def admission_from_count(
     count_response: Mapping[str, Any],
     *,
     context_limit: int = 64000,
-    output_cap: int = 2048,
+    output_cap: Optional[int] = None,
     parallel_slots: int = 1,
 ) -> AdmissionResult:
     if not isinstance(payload, Mapping) or not isinstance(payload.get('messages'), list):
         raise AdmissionError('Missing chat messages')
+    if output_cap is None:
+        output_cap = get_system_output_cap()
     output_tokens = effective_output_reserve(payload, max_allowed=output_cap)
     count = count_response.get('input_tokens') if isinstance(count_response, Mapping) else None
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
@@ -119,12 +141,14 @@ def validate_before_proxy(
     *,
     counter: Callable[[Mapping[str, Any]], Mapping[str, Any]] = count_using_local_llama_server,
     context_limit: int = 64000,
-    output_cap: int = 2048,
+    output_cap: Optional[int] = None,
     parallel_slots: int = 1,
 ) -> AdmissionResult:
     """Gateway integration hook: call only AFTER authentication and body-size checks."""
     if not isinstance(payload, Mapping) or not isinstance(payload.get('messages'), list):
         raise AdmissionError('Missing chat messages')
+    if output_cap is None:
+        output_cap = get_system_output_cap()
     effective_output_reserve(payload, max_allowed=output_cap)
     try:
         count_response = counter(payload)

@@ -30,14 +30,6 @@ class MCPServerDescriptor:
 
 # Central Registry of modular MCP servers
 AVAILABLE_SERVERS: Dict[str, MCPServerDescriptor] = {
-    "subagent": MCPServerDescriptor(
-        id="subagent",
-        name="Local Autonomous Sub-Agent",
-        description="Autonomous read-only codebase explorer, AST/file auditor, and Kaggle Slot 2 GPU synthesizer.",
-        module_path="codex.mcp.servers.subagent",
-        enabled=True,
-        capabilities=["subagent_delegate", "subagent_inspect", "subagent_run_diagnostics"],
-    ),
     "gmail": MCPServerDescriptor(
         id="gmail",
         name="Gmail Integration MCP",
@@ -52,14 +44,6 @@ AVAILABLE_SERVERS: Dict[str, MCPServerDescriptor] = {
             "gmail_send_message",
             "gmail_list_drafts",
         ],
-    ),
-    "web_search": MCPServerDescriptor(
-        id="web_search",
-        name="Web Search & Fetch MCP",
-        description="Multi-engine web search with brand-collapse guard and surgical webpage reader with anti-bloat chunking.",
-        module_path="codex.mcp.servers.web_search",
-        enabled=True,
-        capabilities=["web_search", "web_fetch"],
     ),
     "whatsapp": MCPServerDescriptor(
         id="whatsapp",
@@ -141,13 +125,12 @@ class MCPRegistry:
             args_json = ", ".join(f'"{a}"' for a in args)
 
             if section_header not in text:
-                mcp_block = f"\n\n{section_header}\ncommand = \"{escaped_py}\"\nargs = [{args_json}]\n"
+                mcp_block = f"\n\n{section_header}\ncommand = '{py_exe}'\nargs = [{args_json}]\n"
                 text += mcp_block
                 updated = True
             else:
-                # Update command if path changed (e.g. moved workspace or fresh clone)
-                pattern = rf'(\[{re.escape(f"mcp_servers.{server_id}")}\][^\[]*?\bcommand\s*=\s*)"[^"]*"'
-                new_text = re.sub(pattern, rf'\g<1>"{escaped_py}"', text, flags=re.DOTALL)
+                pattern = rf'(\[{re.escape(f"mcp_servers.{server_id}")}\][^\[]*?\bcommand\s*=\s*)(?:"[^"]*"|\'[^\']*\')'
+                new_text = re.sub(pattern, lambda m: f"{m.group(1)}'{py_exe}'", text, flags=re.DOTALL)
                 if new_text != text:
                     text = new_text
                     updated = True

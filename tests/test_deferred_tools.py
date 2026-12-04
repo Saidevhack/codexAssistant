@@ -1,5 +1,5 @@
 import json
-from codex.tools.discovery import execute_custom_tool, resolve_active_tools_for_request, GLOBAL_TOOL_REGISTRY
+from codex.tools.discovery import execute_tool, resolve_active_tools_for_request, GLOBAL_TOOL_REGISTRY
 from codex.proxy.stream import extract_leaked_tools
 
 def test_initial_system_tools_includes_native_and_defers_mcp():
@@ -128,7 +128,7 @@ def test_search_tools_returns_exact_invocation_syntax():
         }
     ])
 
-    res_str = execute_custom_tool("search_tools", {"query": "exec_command"})
+    res_str = execute_tool("search_tools", {"query": "exec_command"})
     res = json.loads(res_str)
 
     assert res["status"] == "activated"

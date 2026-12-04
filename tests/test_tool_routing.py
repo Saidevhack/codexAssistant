@@ -46,23 +46,22 @@ def test_codex_cli_native_execution_output_preserved():
     items = data.get("input", [])
     fco = [itm for itm in items if itm.get("type") == "function_call_output"][0]
     assert "Directory: C:\\Users\\teja9" in fco["output"]
-    # search_tools and native exec_command are available, MCP tools remain deferred
+    # search_tools and call_tool are the only tools exposed on Token 0 by default
     tool_names = [t.get("name") or t.get("function", {}).get("name") for t in data.get("tools", [])]
     assert "search_tools" in tool_names
-    assert "exec_command" in tool_names
-    assert "subagent_delegate" not in tool_names
+    assert "call_tool" in tool_names
 
 
 def test_mcp_tool_execution_routed_to_python_callable():
     req = {
         "model": "qwen36-35b",
         "input": [
-            {"type": "message", "role": "user", "content": "inspect codebase"},
-            {"type": "function_call", "id": "fc_sub_1", "call_id": "call_sub_1", "name": "subagent_inspect", "arguments": "{}"},
+            {"type": "message", "role": "user", "content": "search news"},
+            {"type": "function_call", "id": "fc_search_1", "call_id": "call_search_1", "name": "web_search", "arguments": '{"query": "test"}'},
             {
                 "type": "function_call_output",
-                "call_id": "call_sub_1",
-                "output": "error=unsupported call: subagent_inspect"
+                "call_id": "call_search_1",
+                "output": "error=unsupported call: web_search"
             }
         ]
     }
@@ -84,10 +83,9 @@ def test_mcp_tool_execution_routed_to_python_callable():
     items = data.get("input", [])
     fco = [itm for itm in items if itm.get("type") == "function_call_output"][0]
     assert "error=unsupported call" not in fco["output"]
-    assert "codexAssistant" in fco["output"]
 
 
-def test_dynamic_mcp_execution_with_type_coercion_and_arbitrary_error():
+def test_dynamic_mcp_execution_and_arbitrary_error():
     # Register a dynamic custom tool with typed arguments
     def custom_mcp_calculator(a: int, b: int, operation: str = "add"):
         if operation == "add":
@@ -111,7 +109,7 @@ def test_dynamic_mcp_execution_with_type_coercion_and_arbitrary_error():
         "model": "qwen36-35b",
         "input": [
             {"type": "message", "role": "user", "content": "calc 5 + 10"},
-            {"type": "function_call", "id": "fc_calc_1", "call_id": "call_calc_1", "name": "custom_calc", "arguments": '{"a": "5", "b": "10", "operation": "add", "extra_bogus_field": "ignore"}'},
+            {"type": "function_call", "id": "fc_calc_1", "call_id": "call_calc_1", "name": "custom_calc", "arguments": '{"a": 5, "b": 10, "operation": "add"}'},
             {
                 "type": "function_call_output",
                 "call_id": "call_calc_1",

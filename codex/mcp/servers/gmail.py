@@ -3,7 +3,7 @@ Gmail MCP Server for CodexAssistant.
 
 Provides modular, non-bloating Gmail tools:
 - gmail_search_messages: Compact metadata listing (IDs, dates, senders, subjects, snippets). Zero body dumps.
-- gmail_read_message: Surgical single-email inspection with HTML stripping, zero-width char cleaning, and body truncation.
+- gmail_read_message: Surgical single-email inspection with HTML stripping and zero-width char cleaning.
 - gmail_get_attachment: Downloads attachments/images directly to workspace disk without bloating LLM context with base64 data.
 - gmail_create_draft: Safe drafting without immediate dispatch.
 - gmail_send_message: Direct email transmission.
@@ -33,7 +33,6 @@ except (ImportError, ModuleNotFoundError):
     except (ImportError, ModuleNotFoundError):
         from mcp.server import FastMCP as MCPServer
 
-from codex.mcp.base import get_active_workspace
 from kaggle.config.auth_config.manager import find_env_file
 
 # Initialize MCP Server
@@ -286,7 +285,7 @@ def gmail_search_messages(query: str, max_results: int = 5) -> str:
                     f"  - **Subject**: {subject}\n"
                     f"  - **From**: {sender}\n"
                     f"  - **Date**: {date}\n"
-                    f"  - **Snippet**: {snippet[:140]}..."
+                    f"  - **Snippet**: {snippet}"
                 )
             except Exception as e:
                 output.append(f"• **ID**: `{mid}` (Metadata read error: {e})")
@@ -319,12 +318,6 @@ def gmail_read_message(message_id: str, max_body_chars: int = 3500) -> str:
         date = headers.get("date", "")
 
         body_text, attachments = _extract_body_and_attachments(payload)
-
-        # Truncate body if it exceeds cap
-        truncated = False
-        if len(body_text) > max_body_chars:
-            body_text = body_text[:max_body_chars] + f"\n\n... [Remaining {len(body_text) - max_body_chars} characters truncated to protect context window] ..."
-            truncated = True
 
         out = [
             f"📨 **Email Details**: `{message_id}`",
@@ -361,8 +354,7 @@ def gmail_get_attachment(message_id: str, attachment_id: str, save_filename: str
     - save_filename: Local file name to save the attachment as (e.g. 'invoice.pdf', 'report.png').
     """
     try:
-        workspace = get_active_workspace()
-        target_path = (workspace / save_filename).resolve()
+        target_path = Path(save_filename).resolve()
 
         res = gmail_api_request(f"messages/{message_id}/attachments/{attachment_id}")
         raw_data = res.get("data", "")

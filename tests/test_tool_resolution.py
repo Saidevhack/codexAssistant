@@ -92,9 +92,9 @@ def test_dynamic_tool_activation_after_search():
     assert "search_tools" in tool_names
     assert "exec_command" in tool_names
 
-    # While discovered tools are retrieved directly through execute_custom_tool with invocation syntax
-    from codex.tools.discovery import execute_custom_tool
-    res = execute_custom_tool("search_tools", {"query": "exec"})
+    # While discovered tools are retrieved directly through execute_tool with invocation syntax
+    from codex.tools.discovery import execute_tool
+    res = execute_tool("search_tools", {"query": "exec"})
     assert "exec_command" in res
     assert "<tool_call>" in res
 
