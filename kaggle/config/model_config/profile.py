@@ -23,6 +23,7 @@ class ModelProfile:
     split_mode: str = "LAYER"
     use_mmap: bool = True
     preserve_reasoning: bool = False
+    is_moe: bool = False
     
     # Model architecture parameters for accurate KV cache calculation
     n_layers: int = 64

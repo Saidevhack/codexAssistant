@@ -287,7 +287,16 @@ def sanitize_upstream_request(
     rewrap_history_tool_calls(req_json)
 
     # 1. Native reasoning_effort for llama-server --jinja
-    req_json["reasoning_effort"] = effort if thinking_on else "none"
+    if "qwen4" in (active_model or "").lower():
+        # Qwen4 Jinja template only accepts: xhigh, high, low, off
+        if not thinking_on:
+            req_json["reasoning_effort"] = "off"
+        elif effort in ("xhigh", "high", "low", "off"):
+            req_json["reasoning_effort"] = effort
+        else:
+            req_json["reasoning_effort"] = "high"
+    else:
+        req_json["reasoning_effort"] = effort if thinking_on else "none"
 
     # 2. Dynamic Tool Discovery: Capture native tools directly from the incoming Codex CLI request
     from codex.tools.discovery import (

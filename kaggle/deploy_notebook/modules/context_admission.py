@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
+import time
 from typing import Any, Callable, Mapping, Optional
 from urllib.request import Request, urlopen
 
@@ -99,13 +100,20 @@ def admission_from_count(
     return result
 
 
-def count_using_local_llama_server(payload: Mapping[str, Any], *, url: str = 'http://127.0.0.1:8080/v1/chat/completions/input_tokens', timeout: float = 15.0) -> Mapping[str, Any]:
+def count_using_local_llama_server(
+    payload: Mapping[str, Any],
+    *,
+    url: str = 'http://127.0.0.1:8080/v1/chat/completions/input_tokens',
+    timeout: float = 20.0,
+    max_chars: Optional[int] = None,
+    retries: int = 1,
+) -> Mapping[str, Any]:
     """Count the complete request with the same model, template, tools and media.
 
     URL is a deployment-owned constant, never derived from untrusted client input.
     This helper should run after gateway authentication and body-size validation.
     """
-    # Fast-path check: If raw character length already exceeds absolute physical limit,
+    # Fast-path check: If raw character length already exceeds physical slot ceiling,
     # reject immediately without generating an expensive multi-minute prompt eval in the upstream engine.
     messages = payload.get('messages', []) if isinstance(payload, Mapping) else []
     char_sum = 0
@@ -115,22 +123,42 @@ def count_using_local_llama_server(payload: Mapping[str, Any], *, url: str = 'ht
                 c = m.get('content', '')
                 if isinstance(c, str):
                     char_sum += len(c)
-    # 260,000 characters is >65,000 tokens (even at dense 4 chars/token).
-    # If the text alone exceeds 250,000 characters, it cannot fit in 65,536 tokens.
-    if char_sum > 250000:
-        raise ContextExceeded(f'Prompt character length ({char_sum:,}) exceeds absolute maximum context ceiling.')
+    if max_chars is None:
+        try:
+            env_cap = os.environ.get('MAX_PROMPT_CHARS')
+            if env_cap:
+                max_chars = int(env_cap)
+            else:
+                ctx = int(os.environ.get('MAX_CONTEXT_TOKENS', os.environ.get('CTX_SIZE', 131072)))
+                max_chars = max(250000, ctx * 5)
+        except (TypeError, ValueError):
+            max_chars = 250000
+    if char_sum > max_chars:
+        raise ContextExceeded(f'Prompt character length ({char_sum:,}) exceeds absolute maximum context ceiling ({max_chars:,}).')
 
     data = json.dumps(dict(payload), ensure_ascii=False).encode('utf-8')
-    request = Request(url, data=data, headers={'Content-Type': 'application/json'}, method='POST')
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            if response.status != 200:
-                raise CountingUnavailable(f'Upstream counter returned HTTP {response.status}')
-            answer = json.loads(response.read(1024 * 1024))
-    except CountingUnavailable:
-        raise
-    except (OSError, TimeoutError, ValueError) as exc:
-        raise CountingUnavailable('Model-aware token counter unavailable') from exc
+    attempts = max(0, int(retries)) + 1
+    answer = None
+    last_exc: Optional[BaseException] = None
+    for attempt in range(attempts):
+        request = Request(url, data=data, headers={'Content-Type': 'application/json'}, method='POST')
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise CountingUnavailable(f'Upstream counter returned HTTP {response.status}')
+                answer = json.loads(response.read(1024 * 1024))
+            break
+        except CountingUnavailable as exc:
+            last_exc = exc
+        except (OSError, TimeoutError, ValueError) as exc:
+            last_exc = exc
+        if attempt + 1 < attempts:
+            time.sleep(0.25)
+    else:
+        if isinstance(last_exc, CountingUnavailable):
+            raise last_exc
+        raise CountingUnavailable('Model-aware token counter unavailable') from last_exc
+
     if not isinstance(answer, dict):
         raise CountingUnavailable('Invalid token counter response')
     return answer
@@ -150,8 +178,13 @@ def validate_before_proxy(
     if output_cap is None:
         output_cap = get_system_output_cap()
     effective_output_reserve(payload, max_allowed=output_cap)
+    effective_limit = context_limit // parallel_slots if parallel_slots > 1 else context_limit
+    dynamic_max_chars = max(250000, effective_limit * 5)
     try:
-        count_response = counter(payload)
+        if counter is count_using_local_llama_server:
+            count_response = count_using_local_llama_server(payload, max_chars=dynamic_max_chars)
+        else:
+            count_response = counter(payload)
     except AdmissionError:
         raise
     except Exception as exc:

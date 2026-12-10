@@ -13,12 +13,11 @@ into the self-contained worker.py pushed to Kaggle.
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Tuple
 
-from kaggle.config.auth_config.manager import load_accounts
+from kaggle.config.auth_config.manager import load_accounts, run_kaggle_cli
 from kaggle.config.model_config.catalog import ModelCatalog
 from kaggle.config.model_config.profile import ModelProfile
 from kaggle.deploy_notebook.modules.metadata import generate_kernel_metadata
@@ -111,6 +110,7 @@ if __name__ == "__main__":
     # Reconstruct deployed ModelProfile
     model_data = json.loads(DEPLOYED_MODEL_JSON)
     model = ModelProfile(**model_data)
+    os.environ["DEPLOYED_MODEL_ID"] = model.id
     print(f"Target Deployed Model: {model.display_name} ({model.id})", flush=True)
 
     # 1. Environment & Strict GPU Check (Must be 2x T4s)
@@ -129,7 +129,7 @@ if __name__ == "__main__":
         print(f"[CRITICAL ERROR] Could not find target model '{model.filename}' in /kaggle/input. Aborting.", flush=True)
         sys.exit(1)
 
-    model_size_gb = model_file.stat().st_size / (1024 ** 3)
+    model_size_gb = compute_total_gguf_size_bytes(model_file) / (1024 ** 3)
 
     # Inspect dynamic GGUF binary headers & caution against auxiliary tensors
     print(f"\\n[Phase 2.1] Inspecting GGUF binary metadata for '{model_file.name}'...", flush=True)
@@ -154,6 +154,7 @@ if __name__ == "__main__":
         target_context=target_ctx,
         num_gpus=len(gpus),
         has_vision_active=has_vision,
+        gguf_n_layers=gguf_meta.get("n_layers"),
     )
     print(f"Status: {adm_msg}", flush=True)
     print(f"Allocations: {breakdown}", flush=True)
@@ -183,6 +184,8 @@ if __name__ == "__main__":
         port=8080,
         host="127.0.0.1",
         mmproj_path=mmproj_file if has_vision else None,
+        n_cpu_moe=int(breakdown.get("n_cpu_moe", 0)),
+        n_layers=int(gguf_meta.get("n_layers", getattr(model, "n_layers", 64))),
     )
     print("Launching llama-server on 127.0.0.1:8080...", flush=True)
     server_proc = subprocess.Popen(server_cmd)
@@ -329,7 +332,7 @@ if __name__ == "__main__":
             ],
             "max_tokens": 32,
             "stream": True,
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"} if "qwen4" in model.id.lower() else {"enable_thinking": False},
         }).encode("utf-8")
 
         gw_http_req = urllib.request.Request(
@@ -446,7 +449,7 @@ if __name__ == "__main__":
             "messages": [{"role": "user", "content": "Call echo with message 'hello_subtask5'"}],
             "tools": [{"type": "function", "function": {"name": "echo", "parameters": {"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]}}}],
             "max_tokens": 64,
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"} if "qwen4" in model.id.lower() else {"enable_thinking": False},
         }).encode("utf-8")
         tool_probe_req = urllib.request.Request(
             "http://127.0.0.1:4000/v1/chat/completions",
@@ -537,11 +540,8 @@ def push_worker_to_kaggle(model_id: str = "qwen38-27b", override_model: Optional
     print(f"[Deployer] Pushing kernel to Kaggle as {active_user}...")
 
     try:
-        proc = subprocess.run(
-            ["kaggle", "kernels", "push", "-p", str(deploy_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = run_kaggle_cli(
+            ["kernels", "push", "-p", str(deploy_dir)],
             timeout=60,
         )
         if proc.returncode == 0:
@@ -579,16 +579,16 @@ def run_deployment_wizard() -> None:
                 print("\n" + "-" * 55)
                 print("         Select Qwen 3.6 Deployment Profile")
                 print("-" * 55)
-                print("  [1] Single-Slot Deep Context (131,072 tokens / 1 Slot)")
-                print("      - Parallel: 1 slot | Ultra-long sessions | Auto-compact at ~115k")
+                print("  [1] Single-Slot Deep Context (200,000 tokens / 1 Slot)")
+                print("      - Parallel: 1 slot | Ultra-long sessions | Auto-compact at ~160k")
                 print("  [2] Dual-Slot Parallel Agent (131,072 tokens / 2 Slots)")
                 print("      - Parallel: 2 slots (65,536 each) | Main Agent + Subagent concurrent")
                 slot_choice = input("\nSelect profile [1-2, default 2]: ").strip()
 
                 if slot_choice == "1":
                     selected.parallel_slots = 1
-                    selected.context_size = 131072
-                    print("Selected Profile: Single-Slot (131,072 Context / 1 Slot)")
+                    selected.context_size = 200000
+                    print("Selected Profile: Single-Slot (200,000 Context / 1 Slot)")
                 else:
                     selected.parallel_slots = 2
                     selected.context_size = 131072
@@ -634,7 +634,11 @@ def main() -> None:
         if args.slots:
             target.parallel_slots = args.slots
             if args.slots == 1:
-                target.display_name = f"{target.id} (Single-Slot 131k)"
+                if "qwen36" in target.id.lower():
+                    target.context_size = 200000
+                    target.display_name = f"{target.id} (Single-Slot 200k)"
+                else:
+                    target.display_name = f"{target.id} (Single-Slot 131k)"
             elif args.slots == 2:
                 target.display_name = f"{target.id} (Dual-Slot 64k)"
         if args.bundle_only:

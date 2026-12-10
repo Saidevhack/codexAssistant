@@ -185,7 +185,76 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
             return False, None
 
         body = self.rfile.read(content_length) if content_length > 0 else None
+        if body and self.path.startswith("/v1/"):
+            body = self._normalize_qwen4_reasoning(body)
         return True, body
+
+    @staticmethod
+    def _normalize_qwen4_reasoning(body: bytes) -> bytes:
+        """Normalize reasoning_effort and system message placement for Qwen4 and Qwen3.8 Jinja templates."""
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except Exception:
+            return body
+        if not isinstance(payload, dict):
+            return body
+
+        deployed_id = os.environ.get("DEPLOYED_MODEL_ID", "").lower()
+        req_model = str(payload.get("model", "")).lower()
+        is_qwen4 = "qwen4" in deployed_id or "qwen4" in req_model
+        is_qwen38 = "qwen38" in deployed_id or "qwen38" in req_model or "qwen-3.8" in deployed_id
+        if not is_qwen4 and not is_qwen38:
+            return body
+
+        effort_map = (
+            {"medium": "high", "none": "off", "minimal": "low"}
+            if is_qwen4
+            else {"high": "xhigh", "none": "low", "off": "low", "minimal": "low"}
+        )
+        changed = False
+        re_val = payload.get("reasoning_effort")
+        if isinstance(re_val, str) and re_val.lower() in effort_map:
+            payload["reasoning_effort"] = effort_map[re_val.lower()]
+            changed = True
+
+        ctk = payload.get("chat_template_kwargs")
+        if isinstance(ctk, dict):
+            ctk_re = ctk.get("reasoning_effort")
+            if isinstance(ctk_re, str) and ctk_re.lower() in effort_map:
+                ctk["reasoning_effort"] = effort_map[ctk_re.lower()]
+                changed = True
+            if is_qwen4 and ctk.get("enable_thinking") is False and ctk.get("reasoning_effort") not in ("off", None):
+                ctk["reasoning_effort"] = "off"
+                changed = True
+
+        if is_qwen38:
+            msgs = payload.get("messages")
+            if isinstance(msgs, list) and msgs:
+                # Keep messages[0] invariant for 100% KV-cache prefix reuse:
+                # promote only the first system/developer message to index 0, and
+                # convert any later system/developer messages to 'user' in place.
+                first_sys_idx = next(
+                    (i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") in ("system", "developer")),
+                    None,
+                )
+                if first_sys_idx is not None:
+                    new_msgs = []
+                    first_msg = dict(msgs[first_sys_idx])
+                    first_msg["role"] = "system"
+                    new_msgs.append(first_msg)
+                    for i, m in enumerate(msgs):
+                        if i == first_sys_idx:
+                            continue
+                        if isinstance(m, dict) and m.get("role") in ("system", "developer"):
+                            m_copy = dict(m)
+                            m_copy["role"] = "user"
+                            new_msgs.append(m_copy)
+                        else:
+                            new_msgs.append(m)
+                    payload["messages"] = new_msgs
+                    changed = True
+
+        return json.dumps(payload).encode("utf-8") if changed else body
 
     def validate_context_limits(self, body: Optional[bytes]) -> Tuple[bool, int, str, Optional[str]]:
         """
@@ -203,10 +272,13 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
 
         counter_url = f"http://127.0.0.1:{self.upstream_port}/v1/chat/completions/input_tokens"
         output_cap = int(os.environ.get("RESERVED_OUTPUT_TOKENS", os.environ.get("MAX_TOKENS", 8192)))
+        dynamic_max_chars = max(250000, int(self.max_context_tokens) * 5)
         try:
             validate_before_proxy(
                 payload,
-                counter=lambda p: count_using_local_llama_server(p, url=counter_url, timeout=10.0),
+                counter=lambda p: count_using_local_llama_server(
+                    p, url=counter_url, timeout=20.0, max_chars=dynamic_max_chars
+                ),
                 context_limit=self.max_context_tokens,
                 output_cap=output_cap,
                 parallel_slots=1,
@@ -244,14 +316,7 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
         request_id = str(uuid.uuid4())[:8]
         target_url = f"http://127.0.0.1:{self.upstream_port}{self.path}"
 
-        # 1. Hard Context Limit Check (Before acquiring slot)
-        if method == "POST" and self.path.startswith("/v1/chat/completions"):
-            valid_context, status_code, err_code, err_msg = self.validate_context_limits(body)
-            if not valid_context:
-                self.send_json_error(status_code, err_code, err_msg)
-                return
-
-        # 2. Atomic Dual-Slot Scheduler Admission (Strict Overload Guard)
+        # 1. Atomic Dual-Slot Scheduler Admission (Strict Overload Guard)
         # Dedicated reservation: Slot 1 for Main Agent, Slot 2 for Subagent
         # Both /v1/responses (Main Agent) and /v1/chat/completions (Subagent or Main) require slots
         requires_slot = (self.path in ("/v1/chat/completions", "/v1/responses", "/responses", "/chat/completions") and method == "POST")
@@ -276,6 +341,13 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
                 return
 
         try:
+            # 2. Hard Context Limit Check (Inside slot lock so /input_tokens never collides with active generation)
+            if method == "POST" and self.path.startswith("/v1/chat/completions"):
+                valid_context, status_code, err_code, err_msg = self.validate_context_limits(body)
+                if not valid_context:
+                    self.send_json_error(status_code, err_code, err_msg)
+                    return
+
             req_headers = {
                 k: v for k, v in self.headers.items()
                 if k.lower() not in ("host", "authorization", "content-length")

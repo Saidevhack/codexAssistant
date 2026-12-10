@@ -10,17 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(line_buffering=True)
 if hasattr(sys.stderr, 'reconfigure'): sys.stderr.reconfigure(line_buffering=True)
 
-# Target Model ID deployed: qwen36-35b
-DEPLOYED_MODEL_JSON = '''{"id": "qwen36-35b", "display_name": "Qwen-3.6-35B (Vision / Multimodal - 1 Slot x 131k)", "filename": "qwen36-35b-a3b-q4km.gguf", "has_vision": true, "context_size": 131072, "parallel_slots": 1, "weight_size_gb": 21.5, "quantization": "Q4_K_M", "gpu_target": "NVIDIA Tesla T4 x2", "split_mode": "LAYER", "use_mmap": true, "preserve_reasoning": true, "n_layers": 64, "n_kv_heads": 8, "head_dim": 128, "model_source": "", "dataset_source": "saitejavenkatavinay/qwen36-35b-a3b-q4km", "fallback_sources": ["rohitvijayadapa/qwen36-35b-a3b-q4km", "saitejavenkatavinay/qwen36-35b-a3b-q4km"], "filename_patterns": ["Qwen3.6-35B-A3B-Q4_K_M.gguf", "qwen36-35b-a3b-q4km.gguf", "*qwen*36*35b*q4_k_m*.gguf", "*Qwen3.6*35B*Q4_K_M*.gguf"], "mmproj_source": "saitejavenkatavinay/qwen36-35b-mmproj", "mmproj_filename": "mmproj-qwen36-35b-f16.gguf", "extra_metadata": {}, "manifest": {"model_id": "qwen36-35b", "gguf_source_repo": "saitejavenkatavinay/qwen36-35b-a3b-q4km", "gguf_filename": "Qwen3.6-35B-A3B-Q4_K_M.gguf", "gguf_file_size_bytes": 0, "architecture": null, "n_layers": null, "context_length": 131072, "auxiliary_layer_status": "UNVERIFIED_AUXILIARY_LAYER", "auxiliary_tensors": [], "mtp_policy": "disabled_initially", "projector_filename": "mmproj-qwen36-35b-f16.gguf", "capabilities": {"text": "VERIFIED_BASIC", "vision_simple": "VERIFIED_BASIC", "vision_complex": "UNVERIFIED", "tool_calling": "VERIFIED_BASIC"}}}'''
-
-# Bundled Froggeric Fixed Chat Template for Qwen 3.6 (Lossless Tool-Calling & Reasoning C++ Compatibility)
-_QWEN36_FIXED_TEMPLATE = "{%- set template_version = \"qwen3.8-froggeric-v22.5\" %}\n{%- set _tool_format = tool_call_format if tool_call_format is defined else 'xml' %}\n{%- set image_count = namespace(value=0) %}\n{%- set video_count = namespace(value=0) %}\n{%- set add_vision_id = add_vision_id if add_vision_id is defined else false %}\n{%- set enable_thinking = enable_thinking if enable_thinking is defined else true %}\n{%- set auto_disable_thinking_with_tools = auto_disable_thinking_with_tools if auto_disable_thinking_with_tools is defined else false %}\n{%- if preserve_reasoning is defined and preserve_reasoning is not none %}\n    {%- set _preserve_thinking = preserve_reasoning %}\n{%- elif preserve_thinking is defined and preserve_thinking is not none %}\n    {%- set _preserve_thinking = preserve_thinking %}\n{%- else %}\n    {%- set _preserve_thinking = true %}\n{%- endif %}\n{%- set max_tool_arg_chars = max_tool_arg_chars if max_tool_arg_chars is defined else 0 %}\n{%- set max_tool_response_chars = max_tool_response_chars if max_tool_response_chars is defined else 0 %}\n{%- set _default_reasoning_effort = 'medium' %}\n{%- set _has_tools = (tools is defined and tools and tools is iterable and tools is not mapping) %}\n{%- set _effort_raw = (reasoning_effort | string | lower) if reasoning_effort is defined and reasoning_effort is not none else _default_reasoning_effort %}\n{%- set _initial_thinking = enable_thinking %}\n{%- if _effort_raw in ('none', 'off') %}\n    {%- set _initial_thinking = false %}\n    {%- set _initial_effort = 'medium' %}\n{%- elif _effort_raw in ('minimal', 'low') %}\n    {%- set _initial_effort = 'low' %}\n{%- elif _effort_raw in ('high', 'xhigh', 'max', 'ultracode', 'extreme') %}\n    {%- set _initial_effort = 'xhigh' %}\n{%- else %}\n    {%- set _initial_effort = 'medium' %}\n{%- endif %}\n{%- set ns_state = namespace(thinking=_initial_thinking, effort=_initial_effort) %}\n{%- if auto_disable_thinking_with_tools and _has_tools %}\n    {%- set ns_state.thinking = false %}\n{%- endif %}\n{%- for msg in messages %}\n    {%- if msg.role == 'system' or msg.role == 'developer' or msg.role == 'user' %}\n        {%- if msg.content is string %}\n            {%- if '<|think_off|>' in msg.content %}\n                {%- set ns_state.thinking = false %}\n            {%- elif '<|think_on|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n            {%- elif '<|think_xhigh|>' in msg.content or '<|think_high|>' in msg.content or '<|think_ultracode|>' in msg.content or '<|think_extreme|>' in msg.content or '<|think_max|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n                {%- set ns_state.effort = 'xhigh' %}\n            {%- elif '<|think_low|>' in msg.content or '<|think_minimal|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n                {%- set ns_state.effort = 'low' %}\n            {%- elif '<|think_medium|>' in msg.content %}\n                {%- set ns_state.thinking = true %}\n                {%- set ns_state.effort = 'medium' %}\n            {%- endif %}\n        {%- elif msg.content is iterable and msg.content is not mapping %}\n            {%- for item in msg.content %}\n                {%- if item is string %}\n                    {%- set _item_text = item %}\n                {%- elif item is mapping and 'text' in item and item.text is string %}\n                    {%- set _item_text = item.text %}\n                {%- else %}\n                    {%- set _item_text = '' %}\n                {%- endif %}\n                {%- if _item_text %}\n                    {%- if '<|think_off|>' in _item_text %}\n                        {%- set ns_state.thinking = false %}\n                    {%- elif '<|think_on|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                    {%- elif '<|think_xhigh|>' in _item_text or '<|think_high|>' in _item_text or '<|think_ultracode|>' in _item_text or '<|think_extreme|>' in _item_text or '<|think_max|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                        {%- set ns_state.effort = 'xhigh' %}\n                    {%- elif '<|think_low|>' in _item_text or '<|think_minimal|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                        {%- set ns_state.effort = 'low' %}\n                    {%- elif '<|think_medium|>' in _item_text %}\n                        {%- set ns_state.thinking = true %}\n                        {%- set ns_state.effort = 'medium' %}\n                    {%- endif %}\n                {%- endif %}\n            {%- endfor %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- set reasoning_instructions = '' %}\n{%- if ns_state.thinking %}\n    {%- if ns_state.effort == 'xhigh' %}\n        {%- set reasoning_instructions = 'Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.' %}\n    {%- elif ns_state.effort == 'low' %}\n        {%- set reasoning_instructions = 'Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.' %}\n    {%- endif %}\n{%- endif %}\n{%- macro render_content(content, do_vision_count, is_system_content=false) %}\n    {%- if content is string %}\n        {{- content }}\n    {%- elif content is iterable and content is not mapping %}\n        {%- for item in content %}\n            {%- if item is mapping %}\n                {%- if item.type == 'image' or 'image' in item or 'image_url' in item %}\n                    {%- if is_system_content %}\n                        {{- raise_exception('System message cannot contain images.') }}\n                    {%- endif %}\n                    {%- if do_vision_count %}\n                        {%- set image_count.value = image_count.value + 1 %}\n                    {%- endif %}\n                    {%- if add_vision_id %}\n                        {{- 'Picture ' ~ image_count.value ~ ': ' }}\n                    {%- endif %}\n                    {{- '<|vision_start|><|image_pad|><|vision_end|>' }}\n                {%- elif item.type == 'video' or 'video' in item or 'video_url' in item %}\n                    {%- if is_system_content %}\n                        {{- raise_exception('System message cannot contain videos.') }}\n                    {%- endif %}\n                    {%- if do_vision_count %}\n                        {%- set video_count.value = video_count.value + 1 %}\n                    {%- endif %}\n                    {%- if add_vision_id %}\n                        {{- 'Video ' ~ video_count.value ~ ': ' }}\n                    {%- endif %}\n                    {{- '<|vision_start|><|video_pad|><|vision_end|>' }}\n                {%- elif 'text' in item %}\n                    {{- item.text }}\n                {%- else %}\n                    {{- raise_exception('Unexpected item type in content.') }}\n                {%- endif %}\n            {%- else %}\n                {{- item | string }}\n            {%- endif %}\n        {%- endfor %}\n    {%- elif content is none or content is undefined %}\n        {{- '' }}\n    {%- else %}\n        {{- raise_exception('Unexpected content type.') }}\n    {%- endif %}\n{%- endmacro %}\n{%- if not messages %}\n    {{- raise_exception('No messages provided.') }}\n{%- endif %}\n{%- set head = namespace(count=0, seen_non_system=false) %}\n{%- for message in messages %}\n    {%- set _is_sys = (message.role == 'system' or message.role == 'developer') %}\n    {%- if _is_sys and not head.seen_non_system %}\n        {%- set head.count = head.count + 1 %}\n    {%- else %}\n        {%- set head.seen_non_system = true %}\n    {%- endif %}\n{%- endfor %}\n{%- set sys_state = namespace(content='') %}\n{%- for message in messages[:head.count] %}\n    {%- set _part = render_content(message.content, false, true) | trim %}\n    {%- if '<|think_off|>' in _part %}{%- set _part = _part.split('<|think_off|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_on|>' in _part %}{%- set _part = _part.split('<|think_on|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_xhigh|>' in _part %}{%- set _part = _part.split('<|think_xhigh|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_high|>' in _part %}{%- set _part = _part.split('<|think_high|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_ultracode|>' in _part %}{%- set _part = _part.split('<|think_ultracode|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_extreme|>' in _part %}{%- set _part = _part.split('<|think_extreme|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_max|>' in _part %}{%- set _part = _part.split('<|think_max|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_medium|>' in _part %}{%- set _part = _part.split('<|think_medium|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_low|>' in _part %}{%- set _part = _part.split('<|think_low|>') | join('') | trim %}{%- endif %}\n    {%- if '<|think_minimal|>' in _part %}{%- set _part = _part.split('<|think_minimal|>') | join('') | trim %}{%- endif %}\n    {%- if _part %}\n        {%- if sys_state.content %}\n            {%- set sys_state.content = sys_state.content ~ '\\n\\n' ~ _part %}\n        {%- else %}\n            {%- set sys_state.content = _part %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- set _sc = sys_state.content %}\n{%- set _msgs = messages[head.count:] %}\n{%- if _sc or reasoning_instructions or _has_tools %}\n    {{- '<|im_start|>system\\n' }}\n    {%- if _sc %}\n        {{- _sc }}\n    {%- endif %}\n    {%- if reasoning_instructions %}\n        {{- ('\\n\\n' if _sc else '') + reasoning_instructions }}\n    {%- endif %}\n    {%- if _has_tools %}\n        {{- ('\\n\\n' if (_sc or reasoning_instructions) else '') + '# Tools\\n\\nYou have access to the following functions:\\n\\n<tools>' }}\n        {%- for tool in tools %}\n            {{- '\\n' }}\n            {{- tool | tojson }}\n        {%- endfor %}\n        {{- '\\n</tools>' }}\n        {%- if _tool_format == 'json' %}\n            {{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '<think>\\nBrief explanation of tool call\\n</think>\\n' }}\n            {%- endif %}\n            {{- '<tool_call>\\n{\"name\": \"example_function_name\", \"arguments\": {\"example_parameter_1\": \"value_1\", \"example_parameter_2\": \"This is the value for the second parameter\"}}\\n</tool_call>\\n\\n<IMPORTANT>\\nReminder:\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- You can use the <think></think> block to plan your next tool call OR to synthesize data and formulate your final response to the user.\\n- ALL explanation and reasoning MUST be placed strictly inside the <think></think> block.\\n' }}\n            {%- endif %}\n            {{- '- Function calls MUST follow the specified format: a single JSON object with \"name\" and \"arguments\" keys inside <tool_call></tool_call> XML tags.\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, with NO conversational text before it.\\n' }}\n            {%- else %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, with NO conversational text before it.\\n' }}\n            {%- endif %}\n            {{- '- The <tool_call> tag MUST be at the very beginning of a new line, with NO spaces or indentation before it.\\n- To call multiple functions, output a separate, completely closed <tool_call></tool_call> block for EACH function. Do NOT nest <tool_call> blocks.\\n- If you have all necessary data, provide your final answer directly to the user without any tool call.\\n</IMPORTANT>' }}\n        {%- else %}\n            {{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '<think>\\nBrief explanation of tool call\\n</think>\\n' }}\n            {%- endif %}\n            {{- '<tool_call>\\n<function=example_function_name>\\n<parameter=example_parameter_1>\\nvalue_1\\n</parameter>\\n<parameter=example_parameter_2>\\nThis is the value for the second parameter\\nthat can span\\nmultiple lines\\n</parameter>\\n</function>\\n</tool_call>\\n\\n<IMPORTANT>\\nReminder:\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- You can use the <think></think> block to plan your next tool call OR to synthesize data and formulate your final response to the user.\\n- ALL explanation and reasoning MUST be placed strictly inside the <think></think> block.\\n' }}\n            {%- endif %}\n            {{- '- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags.\\n' }}\n            {%- if ns_state.thinking %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, with NO conversational text before it.\\n' }}\n            {%- else %}\n                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, with NO conversational text before it.\\n' }}\n            {%- endif %}\n            {{- '- The <tool_call> and <function> tags MUST be at the very beginning of a new line, with NO spaces or indentation before them.\\n- To call multiple functions, output a separate, completely closed <tool_call></tool_call> block for EACH function. Do NOT nest <tool_call> blocks.\\n- If you have all necessary data, provide your final answer directly to the user without any tool call.\\n</IMPORTANT>' }}\n        {%- endif %}\n    {%- endif %}\n    {{- '<|im_end|>\\n' }}\n{%- endif %}\n{%- set _last_idx = _msgs | length - 1 %}\n{%- set ns = namespace(multi_step_tool=true, last_query_index=_last_idx) %}\n{%- for message in _msgs[::-1] %}\n    {%- set index = (_msgs | length - 1) - loop.index0 %}\n    {%- if ns.multi_step_tool and message.role == 'user' %}\n        {%- set _rc = render_content(message.content, false) | trim %}\n        {%- if not (_rc.startswith('<tool_response>') and _rc.endswith('</tool_response>')) %}\n            {%- set ns.multi_step_tool = false %}\n            {%- set ns.last_query_index = index %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- if ns.multi_step_tool %}\n    {%- if _last_idx > 50 %}\n        {%- set ns.last_query_index = _last_idx %}\n    {%- else %}\n        {%- set ns.last_query_index = 0 %}\n    {%- endif %}\n{%- endif %}\n{%- set ns2 = namespace(prev_role='', consecutive_failures=0) %}\n{%- for message in _msgs %}\n    {%- set is_system = (message.role == \"system\" or message.role == \"developer\") %}\n    {%- set content = render_content(message.content, true, is_system) | trim %}\n    {%- if is_system or message.role == 'user' %}\n        {%- if '<|think_off|>' in content %}{%- set content = content.split('<|think_off|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_on|>' in content %}{%- set content = content.split('<|think_on|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_xhigh|>' in content %}{%- set content = content.split('<|think_xhigh|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_high|>' in content %}{%- set content = content.split('<|think_high|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_ultracode|>' in content %}{%- set content = content.split('<|think_ultracode|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_extreme|>' in content %}{%- set content = content.split('<|think_extreme|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_max|>' in content %}{%- set content = content.split('<|think_max|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_medium|>' in content %}{%- set content = content.split('<|think_medium|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_low|>' in content %}{%- set content = content.split('<|think_low|>') | join('') | trim %}{%- endif %}\n        {%- if '<|think_minimal|>' in content %}{%- set content = content.split('<|think_minimal|>') | join('') | trim %}{%- endif %}\n    {%- endif %}\n    {%- if is_system %}\n        {{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}\n    {%- elif message.role == 'user' %}\n        {%- set ns2.consecutive_failures = 0 %}\n        {{- '<|im_start|>user\\n' + content + '<|im_end|>\\n' }}\n    {%- elif message.role == 'assistant' %}\n        {%- set reasoning_content = '' %}\n        {%- set _explicit_reasoning = '' %}\n        {%- if message.reasoning_content is defined and message.reasoning_content is not none %}\n            {%- if message.reasoning_content is string %}\n                {%- set _explicit_reasoning = message.reasoning_content %}\n            {%- else %}\n                {%- set _explicit_reasoning = message.reasoning_content | string %}\n            {%- endif %}\n        {%- elif message.thinking is defined and message.thinking is not none %}\n            {%- if message.thinking is string %}\n                {%- set _explicit_reasoning = message.thinking %}\n            {%- else %}\n                {%- set _explicit_reasoning = message.thinking | string %}\n            {%- endif %}\n        {%- elif message.reasoning is defined and message.reasoning is not none %}\n            {%- if message.reasoning is string %}\n                {%- set _explicit_reasoning = message.reasoning %}\n            {%- else %}\n                {%- set _explicit_reasoning = message.reasoning | string %}\n            {%- endif %}\n        {%- endif %}\n        {%- if _explicit_reasoning %}\n            {%- set _lead_end = '' %}\n            {%- if content.startswith('<think>') and '</think>' in content %}\n                {%- set _lead_end = '</think>' %}\n            {%- elif content.startswith('<thinking>') and '</thinking>' in content %}\n                {%- set _lead_end = '</thinking>' %}\n            {%- elif content.startswith('</think>') %}\n                {%- set _lead_end = '</think>' %}\n            {%- elif content.startswith('</thinking>') %}\n                {%- set _lead_end = '</thinking>' %}\n            {%- endif %}\n            {%- if _lead_end %}\n                {%- set content = content.split(_lead_end)[-1].lstrip('\\n') %}\n            {%- endif %}\n            {%- set reasoning_content = _explicit_reasoning %}\n        {%- else %}\n            {%- set _think_end = '' %}\n            {%- if content.startswith('</think>') %}\n                {%- set _think_end = '</think>' %}\n            {%- elif content.startswith('</thinking>') %}\n                {%- set _think_end = '</thinking>' %}\n            {%- elif '\\n</think>' in content %}\n                {%- set _think_end = '\\n</think>' %}\n            {%- elif '\\n</thinking>' in content %}\n                {%- set _think_end = '\\n</thinking>' %}\n            {%- elif '\\n</ think>' in content %}\n                {%- set _think_end = '\\n</ think>' %}\n            {%- elif '\\n</think >' in content %}\n                {%- set _think_end = '\\n</think >' %}\n            {%- elif content.startswith('<think>') and '</think>' in content %}\n                {%- set _think_end = '</think>' %}\n            {%- elif content.startswith('<thinking>') and '</thinking>' in content %}\n                {%- set _think_end = '</thinking>' %}\n            {%- endif %}\n            {%- if _think_end %}\n                {%- if 'thinking' in _think_end %}\n                    {%- set _think_start = '<thinking>' %}\n                {%- else %}\n                    {%- set _think_start = '<think>' %}\n                {%- endif %}\n                {%- set reasoning_content = content.split(_think_end)[0].rstrip('\\n') %}\n                {%- if _think_start in reasoning_content %}\n                    {%- set reasoning_content = reasoning_content.split(_think_start)[-1].lstrip('\\n') %}\n                {%- endif %}\n                {%- set content = content.split(_think_end)[-1].lstrip('\\n') %}\n            {%- endif %}\n        {%- endif %}\n        {%- set reasoning_content = reasoning_content | trim %}\n        {%- if (_preserve_thinking or loop.index0 > ns.last_query_index) %}\n            {{- '<|im_start|>assistant\\n<think>\\n' + reasoning_content + '\\n</think>\\n\\n' + content }}\n        {%- else %}\n            {{- '<|im_start|>assistant\\n' + content }}\n        {%- endif %}\n        {%- if message.tool_calls is defined and message.tool_calls and message.tool_calls is iterable and message.tool_calls is not mapping %}\n            {%- for tool_call in message.tool_calls %}\n                {%- if tool_call.function is defined and tool_call.function is not none %}\n                    {%- set tc = tool_call.function %}\n                {%- else %}\n                    {%- set tc = tool_call %}\n                {%- endif %}\n                {%- set tc_name = tc.name if (tc.name is defined and tc.name is not none) else '' %}\n                {%- if _tool_format == 'json' %}\n                    {%- if loop.first %}\n                        {%- if content | trim %}\n                            {{- '\\n\\n' }}\n                        {%- endif %}\n                    {%- else %}\n                        {{- '\\n' }}\n                    {%- endif %}\n                    {%- set _args = '{}' %}\n                    {%- if tc.arguments is defined and tc.arguments is not none %}\n                        {%- if tc.arguments is mapping %}\n                            {%- set _args = tc.arguments | tojson %}\n                        {%- elif tc.arguments is string %}\n                            {%- if tc.arguments %}\n                                {%- set _args = tc.arguments %}\n                            {%- endif %}\n                        {%- else %}\n                            {%- set _args = tc.arguments | tojson %}\n                        {%- endif %}\n                    {%- endif %}\n                    {{- '<tool_call>\\n{\"name\": ' }}{{- tc_name | tojson }}{{- ', \"arguments\": ' }}{{- _args }}{{- '}\\n</tool_call>' }}\n                {%- else %}\n                    {%- if loop.first %}\n                        {%- if content | trim %}\n                            {{- '\\n\\n<tool_call>\\n<function=' + tc_name + '>\\n' }}\n                        {%- else %}\n                            {{- '<tool_call>\\n<function=' + tc_name + '>\\n' }}\n                        {%- endif %}\n                    {%- else %}\n                        {{- '\\n<tool_call>\\n<function=' + tc_name + '>\\n' }}\n                    {%- endif %}\n                    {%- if tc.arguments is defined and tc.arguments is not none %}\n                        {%- if tc.arguments is mapping %}\n                            {%- for args_name, args_value in tc.arguments.items() %}\n                                {{- '<parameter=' + args_name + '>\\n' }}\n                                {%- if args_value is string %}\n                                    {%- set _av = args_value %}\n                                {%- else %}\n                                    {%- set _av = args_value | tojson %}\n                                {%- endif %}\n                                {%- if max_tool_arg_chars > 0 and _av | length > max_tool_arg_chars %}\n                                    {{- _av[:max_tool_arg_chars] + '\\n[TRUNCATED - original length ' ~ (_av | length | string) ~ ' chars]' }}\n                                {%- else %}\n                                    {{- _av }}\n                                {%- endif %}\n                                {{- '\\n</parameter>\\n' }}\n                            {%- endfor %}\n                        {%- else %}\n                            {%- if tc.arguments is string %}\n                                {%- set _raw_args = tc.arguments %}\n                            {%- else %}\n                                {%- set _raw_args = tc.arguments | tojson %}\n                            {%- endif %}\n                            {%- if _raw_args %}\n                                {%- if max_tool_arg_chars > 0 and _raw_args | length > max_tool_arg_chars %}\n                                    {{- _raw_args[:max_tool_arg_chars] + '\\n[TRUNCATED - original length ' ~ (_raw_args | length | string) ~ ' chars]' }}\n                                {%- else %}\n                                    {{- _raw_args }}\n                                {%- endif %}\n                            {%- endif %}\n                        {%- endif %}\n                    {%- endif %}\n                    {{- '</function>\\n</tool_call>' }}\n                {%- endif %}\n            {%- endfor %}\n        {%- endif %}\n        {{- '<|im_end|>\\n' }}\n    {%- elif message.role == 'tool' %}\n        {%- set _content_lower = content | lower %}\n        {%- set _content_head = _content_lower[:120] %}\n        {%- set _is_code_or_grep = ('throw new ' in _content_lower or 'throw error' in _content_lower or 'console.error' in _content_lower or 'logger.error' in _content_lower or 'logging.error' in _content_lower or 'import ' in _content_head or 'def ' in _content_head or 'function ' in _content_head) %}\n        {%- set _exit_code_zero = ('exit code: 0' in _content_head or 'process exited with code 0' in _content_head) %}\n        {%- set _error_field_ok = ('\"error\": null' in _content_head or '\"error\":null' in _content_head or '\"error\": false' in _content_head or '\"error\":false' in _content_head or '\"error\": \"\"' in _content_head or '\"error\":\"\"' in _content_head) %}\n        {%- set _strong_error = (('\"error\":' in _content_head and not _error_field_ok) or '\"status\": \"error\"' in _content_head or '\"status\":\"error\"' in _content_head or 'traceback (most recent call last):' in _content_head or 'command not found' in _content_head or 'invalid syntax' in _content_head or 'fatal:' in _content_head or (('exit code: ' in _content_head or 'process exited with code' in _content_head) and not _exit_code_zero) or _content_head.startswith('exception:') or _content_head.startswith('failed to ')) %}\n        {%- set _weak_error = ('error:' in _content_head or 'err!' in _content_head) %}\n        {%- set _weak_suppressed = ('$ ' in _content_head or 'took ' in _content_head or content | length >= 600) %}\n        {%- if not _is_code_or_grep and (_strong_error or (_weak_error and not _weak_suppressed)) %}\n            {%- set ns2.consecutive_failures = ns2.consecutive_failures + 1 %}\n        {%- else %}\n            {%- set ns2.consecutive_failures = 0 %}\n        {%- endif %}\n        {%- if ns2.prev_role != 'tool' %}\n            {{- '<|im_start|>user' }}\n        {%- endif %}\n        {%- set _is_json_payload = (_tool_format == 'json' and content | trim | length > 0 and (content | trim)[:1] in ('{', '[')) %}\n        {%- if not _is_json_payload and max_tool_response_chars > 0 and content | length > max_tool_response_chars %}\n            {%- set content = content[:max_tool_response_chars] + '\\n[TRUNCATED - original length ' ~ (content | length | string) ~ ' chars]' %}\n        {%- endif %}\n        {{- '\\n<tool_response>\\n' + content }}\n        {%- if ns2.consecutive_failures >= 2 %}\n            {{- '\\n\\n\u26a0\ufe0f SYSTEM WARNING: ' ~ ns2.consecutive_failures ~ ' consecutive tool errors detected. Your previous approach is incorrect. You MUST use a fundamentally different approach or corrected arguments.' }}\n        {%- elif ns2.consecutive_failures == 1 %}\n            {{- '\\n\\n\u26a0\ufe0f SYSTEM WARNING: The previous tool call returned an error. Diagnose the failure and retry with completely corrected arguments.' }}\n        {%- endif %}\n        {{- '\\n</tool_response>' }}\n        {%- if loop.last %}\n            {{- '<|im_end|>\\n' }}\n        {%- else %}\n            {%- set _next_role = _msgs[loop.index0 + 1].role %}\n            {%- if _next_role != 'tool' %}\n                {{- '<|im_end|>\\n' }}\n            {%- endif %}\n        {%- endif %}\n    {%- else %}\n        {{- '<|im_start|>user\\n[' + message.role + ']: ' + content + '<|im_end|>\\n' }}\n    {%- endif %}\n    {%- set ns2.prev_role = message.role %}\n{%- endfor %}\n{%- if add_generation_prompt %}\n    {{- '<|im_start|>assistant\\n' }}\n    {%- if not ns_state.thinking %}\n        {{- '<think>\\n\\n</think>\\n\\n' }}\n    {%- else %}\n        {{- '<think>\\n' }}\n    {%- endif %}\n{%- endif %}"
-try:
-    _tmpl_path = Path('/kaggle/working/qwen_fixed_chat_template.jinja')
-    _tmpl_path.write_text(_QWEN36_FIXED_TEMPLATE, encoding='utf-8')
-except Exception:
-    pass
-
+# Target Model ID deployed: qwen38-27b-1slot
+DEPLOYED_MODEL_JSON = '''{"id": "qwen38-27b-1slot", "display_name": "Qwen-3.8-27B (Big Context - 150k / 1 Slot)", "filename": "Qwen3.8-27B-Q4_K_M.gguf", "has_vision": true, "context_size": 150000, "parallel_slots": 1, "weight_size_gb": 16.5, "quantization": "Q4_K_M", "gpu_target": "NVIDIA Tesla T4 x2", "split_mode": "LAYER", "use_mmap": true, "preserve_reasoning": true, "is_moe": false, "n_layers": 64, "n_kv_heads": 8, "head_dim": 128, "model_source": "saitejavenkatavinay/ornith-qwen38-27b/gguf/q4-k-m-vision/1", "dataset_source": "saitejavenkatavinay/ornith-qwen38-27b", "fallback_sources": ["rohitvijayadapa2006/ornith-qwen38-27b", "saitejavenkatavinay/ornith-qwen38-27b"], "filename_patterns": ["Qwen3.8-27B-Q4_K_M.gguf", "*qwen*3*8*27b*q4_k_m*.gguf", "*ornith*qwen*38*.gguf"], "mmproj_source": "saitejavenkatavinay/qwen36-35b-mmproj", "mmproj_filename": "mmproj-qwen38-27b-f16.gguf", "extra_metadata": {}, "manifest": {"model_id": "qwen38-27b-1slot", "gguf_source_repo": "saitejavenkatavinay/ornith-qwen38-27b", "gguf_filename": "Qwen3.8-27B-Q4_K_M.gguf", "gguf_file_size_bytes": 0, "architecture": null, "n_layers": null, "context_length": 150000, "auxiliary_layer_status": "UNVERIFIED_AUXILIARY_LAYER", "auxiliary_tensors": [], "mtp_policy": "disabled_initially", "projector_filename": "mmproj-Qwen3.8-27B-f16.gguf", "capabilities": {"text": "VERIFIED_BASIC", "vision_simple": "UNVERIFIED", "vision_complex": "UNVERIFIED", "tool_calling": "UNVERIFIED"}}}'''
 
 # ==================== Module: manifest.py ====================
 """
@@ -177,6 +168,7 @@ class ModelProfile:
     split_mode: str = "LAYER"
     use_mmap: bool = True
     preserve_reasoning: bool = False
+    is_moe: bool = False
     
     # Model architecture parameters for accurate KV cache calculation
     n_layers: int = 64
@@ -550,6 +542,8 @@ Resolves:
 """
 
 import os
+import re
+import struct
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -591,10 +585,18 @@ def read_gguf_metadata_summary(model_path: Path) -> Dict[str, Any]:
             summary["valid_gguf"] = True
 
             # Detect architecture names in header string table
-            for arch in [b"qwen2", b"qwen3", b"qwen2.5", b"llama", b"deepseek"]:
+            for arch in [b"qwen4moe", b"qwen4", b"qwen35moe", b"qwen3moe", b"qwen3", b"qwen2.5", b"qwen2", b"llama", b"deepseek"]:
                 if arch in header_chunk:
                     summary["architecture"] = arch.decode("ascii")
                     break
+
+            # Extract <arch>.block_count (GGUF_TYPE_UINT32 = 4) if present in header
+            bc_marker = b".block_count\x04\x00\x00\x00"
+            bc_idx = header_chunk.find(bc_marker)
+            if bc_idx != -1 and bc_idx + len(bc_marker) + 4 <= len(header_chunk):
+                layer_val = struct.unpack("<I", header_chunk[bc_idx + len(bc_marker):bc_idx + len(bc_marker) + 4])[0]
+                if 1 <= layer_val <= 256:
+                    summary["n_layers"] = layer_val
 
             if b"tokenizer.chat_template" in header_chunk or b"chat_template" in header_chunk:
                 summary["has_chat_template"] = True
@@ -623,27 +625,56 @@ def read_gguf_metadata_summary(model_path: Path) -> Dict[str, Any]:
     return summary
 
 
+_SPLIT_GGUF_RE = re.compile(r"^(.+)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def compute_total_gguf_size_bytes(model_file: Path) -> int:
+    """Return total byte size across all split parts if model_file is a split GGUF."""
+    m = _SPLIT_GGUF_RE.match(model_file.name)
+    if not m:
+        return model_file.stat().st_size
+    prefix, _idx, total = m.groups()
+    split_files = sorted(model_file.parent.glob(f"{prefix}-*-of-{total}.gguf"))
+    if not split_files:
+        return model_file.stat().st_size
+    return sum(p.stat().st_size for p in split_files if p.is_file())
+
+
+def _is_non_first_split_gguf(path: Path) -> bool:
+    """Return True if path is a split GGUF shard other than shard 00001."""
+    m = _SPLIT_GGUF_RE.match(path.name)
+    return bool(m and m.group(2) != "00001")
+
+
 def find_model_weights(profile: ModelProfile, search_root: Path | str = "/kaggle/input") -> Tuple[bool, Path | None, str]:
     """
     Deterministically search Kaggle input mounts for the SPECIFIC model profile filename.
-    Never grabs an arbitrary first-found GGUF.
+    Never grabs an arbitrary first-found GGUF or a non-first split GGUF shard.
     """
     root = Path(search_root)
     if not root.exists():
         root = Path(".")
 
     # 1. Exact filename match for target profile
-    for p in root.rglob(profile.filename):
-        if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024:
-            size_gb = p.stat().st_size / (1024 ** 3)
-            return True, p.resolve(), f"Resolved target model '{profile.id}' ({size_gb:.2f} GB) at {p.resolve()}"
+    exact_matches = sorted(
+        (p for p in root.rglob(profile.filename) if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024 and not _is_non_first_split_gguf(p)),
+        key=lambda p: str(p),
+    )
+    if exact_matches:
+        chosen = exact_matches[0].resolve()
+        size_gb = compute_total_gguf_size_bytes(chosen) / (1024 ** 3)
+        return True, chosen, f"Resolved target model '{profile.id}' ({size_gb:.2f} GB) at {chosen}"
 
     # 2. Strict pattern matching for target profile
     for pattern in profile.filename_patterns:
-        for p in root.rglob(pattern):
-            if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024:
-                size_gb = p.stat().st_size / (1024 ** 3)
-                return True, p.resolve(), f"Matched target pattern '{pattern}' ({size_gb:.2f} GB) at {p.resolve()}"
+        matches = sorted(
+            (p for p in root.rglob(pattern) if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024 and not _is_non_first_split_gguf(p)),
+            key=lambda p: str(p),
+        )
+        if matches:
+            chosen = matches[0].resolve()
+            size_gb = compute_total_gguf_size_bytes(chosen) / (1024 ** 3)
+            return True, chosen, f"Matched target pattern '{pattern}' ({size_gb:.2f} GB) at {chosen}"
 
     return False, None, f"Deterministic search failed: target model '{profile.id}' ({profile.filename}) not found in {root}."
 
@@ -827,6 +858,7 @@ def check_resource_admission(
     num_gpus: int = 2,
     has_vision_active: bool = False,
     parallel_slots: Optional[int] = None,
+    gguf_n_layers: Optional[int] = None,
 ) -> Tuple[bool, int, Dict[str, float], str]:
     """
     Verify whether the model weights and target context window can be safely admitted into VRAM.
@@ -870,6 +902,9 @@ def check_resource_admission(
 
     breakdown = {
         "model_weights_mib": round(model_size_mib, 1),
+        "gpu_weights_mib": round(model_size_mib, 1),
+        "cpu_offload_mib": 0.0,
+        "n_cpu_moe": 0,
         "total_kv_state_mib": round(kv_cache_mib, 1),
         "token_kv_cache_mib": round(token_kv_mib, 1),
         "deltanet_state_mib": round(state_mib, 1),
@@ -898,6 +933,71 @@ def check_resource_admission(
             f"(Safe limit: {effective_safe_limit / 1024:.2f} GB with {headroom_actual / 1024:.2f} GB headroom)."
         )
         return True, target_context, breakdown, msg
+
+    # Hybrid CPU-MoE / Engram Offload Admission for MoE models exceeding 2x T4 VRAM (e.g. Qwen4-35B-A3B UD-Q4_K_XL)
+    pid_lower = getattr(profile, "id", "").lower()
+    is_qwen4 = "qwen4" in pid_lower or "qwen-4" in pid_lower
+    is_moe_model = bool(getattr(profile, "is_moe", False) or "a3b" in pid_lower or "moe" in pid_lower)
+    if is_moe_model:
+        effective_n_layers = gguf_n_layers if (gguf_n_layers and gguf_n_layers > 0) else n_layers
+        non_weight_gpu0_mib = (kv_cache_mib * 0.5) + vision_buffer_mib + (scratch_compute_mib * 0.5)
+        non_weight_gpu1_mib = ((kv_cache_mib * 0.5) + (scratch_compute_mib * 0.5)) if num_gpus > 1 else 0.0
+
+        # Qwen4-35B-A3B stores a ~11.5 GiB per_layer_token_embd (Engram) table that can reside in Host RAM
+        # via `-ot per_layer_token_embd=CPU`, keeping 100% of active MoE + attention + MTP layers on GPU.
+        engram_offload_mib = 11776.0 if (is_qwen4 and model_size_mib > 26000.0) else 0.0
+        if engram_offload_mib > 0:
+            gpu_weights_after_engram = max(0.0, model_size_mib - engram_offload_mib)
+            est_gpu0_engram = (gpu_weights_after_engram * weight_fraction_gpu0) + non_weight_gpu0_mib
+            est_gpu1_engram = ((gpu_weights_after_engram * weight_fraction_gpu1) + non_weight_gpu1_mib) if num_gpus > 1 else 0.0
+            if est_gpu0_engram <= effective_safe_limit and (num_gpus <= 1 or est_gpu1_engram <= effective_safe_limit):
+                breakdown["gpu_weights_mib"] = round(gpu_weights_after_engram, 1)
+                breakdown["cpu_offload_mib"] = round(engram_offload_mib, 1)
+                breakdown["n_cpu_moe"] = 0
+                breakdown["engram_cpu_offload"] = True
+                breakdown["est_gpu0_mib"] = round(est_gpu0_engram, 1)
+                breakdown["est_gpu1_mib"] = round(est_gpu1_engram, 1)
+                headroom_actual = VRAM_PER_GPU_MIB - max(est_gpu0_engram, est_gpu1_engram)
+                msg = (
+                    f"Admitted via Qwen4 Engram CPU Offload at {target_context:,} context ({slots} slots @ {slot_context:,} tokens/slot). "
+                    f"Offloading per_layer_token_embd (~{engram_offload_mib / 1024:.2f} GB) to Host RAM; 100% of MoE/Attention/MTP layers on GPU. "
+                    f"Estimated per-card VRAM: GPU 0: {est_gpu0_engram / 1024:.2f} GB, GPU 1: {est_gpu1_engram / 1024:.2f} GB "
+                    f"(Safe limit: {effective_safe_limit / 1024:.2f} GB with {headroom_actual / 1024:.2f} GB headroom)."
+                )
+                return True, target_context, breakdown, msg
+
+        # Reserve an extra 512 MiB per GPU cushion for MoE routing & CUDA runtime buffers
+        moe_target_limit = effective_safe_limit - 512.0
+        max_weight_gpu0 = max(0.0, moe_target_limit - non_weight_gpu0_mib)
+        max_weight_gpu1 = max(0.0, moe_target_limit - non_weight_gpu1_mib) if num_gpus > 1 else 0.0
+        max_gpu_weights_mib = max_weight_gpu0 + max_weight_gpu1
+
+        required_offload_mib = model_size_mib - max_gpu_weights_mib
+        # Routed MoE experts account for ~88% of total weights in 35B-A3B; cap offload to 22 GiB Host RAM
+        moe_experts_total_mib = model_size_mib * 0.88
+        if 0 < required_offload_mib <= moe_experts_total_mib and required_offload_mib <= 22528.0:
+            offload_fraction = min(1.0, required_offload_mib / moe_experts_total_mib)
+            n_cpu_moe = max(1, min(effective_n_layers, math.ceil(effective_n_layers * offload_fraction)))
+            actual_offload_mib = moe_experts_total_mib * (n_cpu_moe / effective_n_layers)
+            gpu_weights_mib = max(0.0, model_size_mib - actual_offload_mib)
+
+            est_gpu0_mib = (gpu_weights_mib * weight_fraction_gpu0) + non_weight_gpu0_mib
+            est_gpu1_mib = ((gpu_weights_mib * weight_fraction_gpu1) + non_weight_gpu1_mib) if num_gpus > 1 else 0.0
+
+            if est_gpu0_mib <= effective_safe_limit and (num_gpus <= 1 or est_gpu1_mib <= effective_safe_limit):
+                breakdown["gpu_weights_mib"] = round(gpu_weights_mib, 1)
+                breakdown["cpu_offload_mib"] = round(actual_offload_mib, 1)
+                breakdown["n_cpu_moe"] = n_cpu_moe
+                breakdown["est_gpu0_mib"] = round(est_gpu0_mib, 1)
+                breakdown["est_gpu1_mib"] = round(est_gpu1_mib, 1)
+                headroom_actual = VRAM_PER_GPU_MIB - max(est_gpu0_mib, est_gpu1_mib)
+                msg = (
+                    f"Admitted via Hybrid CPU-MoE Offload at {target_context:,} context ({slots} slots @ {slot_context:,} tokens/slot). "
+                    f"Offloading {n_cpu_moe}/{effective_n_layers} layers' MoE experts to CPU RAM (~{actual_offload_mib / 1024:.2f} GB). "
+                    f"Estimated per-card VRAM: GPU 0: {est_gpu0_mib / 1024:.2f} GB, GPU 1: {est_gpu1_mib / 1024:.2f} GB "
+                    f"(Safe limit: {effective_safe_limit / 1024:.2f} GB with {headroom_actual / 1024:.2f} GB headroom)."
+                )
+                return True, target_context, breakdown, msg
 
     # Calculate safe fallback context if requested
     max_kv_allowed = 2 * (effective_safe_limit - max(est_gpu0_mib - (kv_cache_mib * 0.5), est_gpu1_mib - (kv_cache_mib * 0.5)))
@@ -1007,6 +1107,7 @@ forward a request when token admission is unavailable or inconclusive.
 from dataclasses import dataclass
 import json
 import os
+import time
 from typing import Any, Callable, Mapping, Optional
 from urllib.request import Request, urlopen
 
@@ -1098,13 +1199,20 @@ def admission_from_count(
     return result
 
 
-def count_using_local_llama_server(payload: Mapping[str, Any], *, url: str = 'http://127.0.0.1:8080/v1/chat/completions/input_tokens', timeout: float = 15.0) -> Mapping[str, Any]:
+def count_using_local_llama_server(
+    payload: Mapping[str, Any],
+    *,
+    url: str = 'http://127.0.0.1:8080/v1/chat/completions/input_tokens',
+    timeout: float = 20.0,
+    max_chars: Optional[int] = None,
+    retries: int = 1,
+) -> Mapping[str, Any]:
     """Count the complete request with the same model, template, tools and media.
 
     URL is a deployment-owned constant, never derived from untrusted client input.
     This helper should run after gateway authentication and body-size validation.
     """
-    # Fast-path check: If raw character length already exceeds absolute physical limit,
+    # Fast-path check: If raw character length already exceeds physical slot ceiling,
     # reject immediately without generating an expensive multi-minute prompt eval in the upstream engine.
     messages = payload.get('messages', []) if isinstance(payload, Mapping) else []
     char_sum = 0
@@ -1114,22 +1222,42 @@ def count_using_local_llama_server(payload: Mapping[str, Any], *, url: str = 'ht
                 c = m.get('content', '')
                 if isinstance(c, str):
                     char_sum += len(c)
-    # 260,000 characters is >65,000 tokens (even at dense 4 chars/token).
-    # If the text alone exceeds 250,000 characters, it cannot fit in 65,536 tokens.
-    if char_sum > 250000:
-        raise ContextExceeded(f'Prompt character length ({char_sum:,}) exceeds absolute maximum context ceiling.')
+    if max_chars is None:
+        try:
+            env_cap = os.environ.get('MAX_PROMPT_CHARS')
+            if env_cap:
+                max_chars = int(env_cap)
+            else:
+                ctx = int(os.environ.get('MAX_CONTEXT_TOKENS', os.environ.get('CTX_SIZE', 131072)))
+                max_chars = max(250000, ctx * 5)
+        except (TypeError, ValueError):
+            max_chars = 250000
+    if char_sum > max_chars:
+        raise ContextExceeded(f'Prompt character length ({char_sum:,}) exceeds absolute maximum context ceiling ({max_chars:,}).')
 
     data = json.dumps(dict(payload), ensure_ascii=False).encode('utf-8')
-    request = Request(url, data=data, headers={'Content-Type': 'application/json'}, method='POST')
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            if response.status != 200:
-                raise CountingUnavailable(f'Upstream counter returned HTTP {response.status}')
-            answer = json.loads(response.read(1024 * 1024))
-    except CountingUnavailable:
-        raise
-    except (OSError, TimeoutError, ValueError) as exc:
-        raise CountingUnavailable('Model-aware token counter unavailable') from exc
+    attempts = max(0, int(retries)) + 1
+    answer = None
+    last_exc: Optional[BaseException] = None
+    for attempt in range(attempts):
+        request = Request(url, data=data, headers={'Content-Type': 'application/json'}, method='POST')
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise CountingUnavailable(f'Upstream counter returned HTTP {response.status}')
+                answer = json.loads(response.read(1024 * 1024))
+            break
+        except CountingUnavailable as exc:
+            last_exc = exc
+        except (OSError, TimeoutError, ValueError) as exc:
+            last_exc = exc
+        if attempt + 1 < attempts:
+            time.sleep(0.25)
+    else:
+        if isinstance(last_exc, CountingUnavailable):
+            raise last_exc
+        raise CountingUnavailable('Model-aware token counter unavailable') from last_exc
+
     if not isinstance(answer, dict):
         raise CountingUnavailable('Invalid token counter response')
     return answer
@@ -1149,8 +1277,13 @@ def validate_before_proxy(
     if output_cap is None:
         output_cap = get_system_output_cap()
     effective_output_reserve(payload, max_allowed=output_cap)
+    effective_limit = context_limit // parallel_slots if parallel_slots > 1 else context_limit
+    dynamic_max_chars = max(250000, effective_limit * 5)
     try:
-        count_response = counter(payload)
+        if counter is count_using_local_llama_server:
+            count_response = count_using_local_llama_server(payload, max_chars=dynamic_max_chars)
+        else:
+            count_response = counter(payload)
     except AdmissionError:
         raise
     except Exception as exc:
@@ -1207,6 +1340,36 @@ except ImportError:
     pass
 
 
+def _detect_cpu_moe_flags(binary_path: Path | str, n_cpu_moe: int, n_layers: int) -> Tuple[Optional[str], List[str]]:
+    """
+    Determine the best CPU MoE offload flags supported by the llama-server binary.
+    Returns (n_gpu_layers_override_or_None, extra_flags).
+    """
+    if n_cpu_moe <= 0:
+        return None, []
+
+    help_text = ""
+    bin_p = Path(binary_path)
+    if bin_p.exists():
+        try:
+            res = subprocess.run([str(bin_p), "--help"], capture_output=True, text=True, timeout=5)
+            help_text = (res.stdout or "") + "\n" + (res.stderr or "")
+        except Exception:
+            help_text = ""
+
+    if not help_text or "--n-cpu-moe" in help_text:
+        return None, ["--n-cpu-moe", str(n_cpu_moe)]
+    if "-ncmoe" in help_text:
+        return None, ["-ncmoe", str(n_cpu_moe)]
+    if "--override-tensor" in help_text or "-ot" in help_text:
+        layer_indices = "|".join(str(i) for i in range(n_cpu_moe))
+        return None, ["-ot", f"blk\\.({layer_indices})\\.ffn_.*_exps\\.=CPU"]
+
+    # Fallback for older llama.cpp builds without MoE tensor override support
+    gpu_layers = max(1, n_layers - n_cpu_moe)
+    return str(gpu_layers), []
+
+
 def build_native_server_command(
     binary_path: Path | str,
     model_path: Path | str,
@@ -1215,6 +1378,8 @@ def build_native_server_command(
     port: int = 8080,
     host: str = "127.0.0.1",
     mmproj_path: Optional[Path | str] = None,
+    n_cpu_moe: int = 0,
+    n_layers: int = 64,
 ) -> List[str]:
     """
     Construct the native llama-server command line adhering to Subtask 1 architecture.
@@ -1226,16 +1391,28 @@ def build_native_server_command(
     pid = getattr(profile, "id", "").lower()
     pfn = str(getattr(profile, "filename", "")).lower()
     is_qwen36 = "qwen36" in pid or "qwen-3.6" in pid or "qwen3.6" in pfn or "qwen36" in pfn
+    is_qwen38 = "qwen38" in pid or "qwen-3.8" in pid or "qwen3.8" in pfn or "qwen38" in pfn
+    is_qwen4 = "qwen4" in pid or "qwen-4" in pid or "qwen4" in pfn
 
     if is_qwen36:
         # Qwen 3.6 uses native XML tool calls (JSON mode breaks streaming llama-server parser) + reasoning preservation
         reasoning_flag = "--reasoning-preserve"
         chat_template_kwargs = '{"reasoning_effort": "medium", "tool_call_format": "xml"}'
+    elif is_qwen4:
+        # Qwen 4 Jinja template supports only: xhigh, high, low, off
+        preserve_reasoning = getattr(profile, "preserve_reasoning", True) or os.getenv("REASONING_PRESERVE", "").lower() in ("1", "true", "yes")
+        reasoning_flag = "--reasoning-preserve" if preserve_reasoning else "--no-reasoning-preserve"
+        chat_template_kwargs = '{"reasoning_effort": "high"}'
     else:
-        # Default architecture for remaining models (e.g. Ornith, Qwen 3.8, etc.) is preserved without disturbance
-        preserve_reasoning = getattr(profile, "preserve_reasoning", False) or os.getenv("REASONING_PRESERVE", "").lower() in ("1", "true", "yes")
+        # Preserve reasoning by default for Qwen 3.8 multi-step tool calling
+        preserve_default = is_qwen38
+        preserve_reasoning = getattr(profile, "preserve_reasoning", preserve_default) or os.getenv("REASONING_PRESERVE", "").lower() in ("1", "true", "yes")
         reasoning_flag = "--reasoning-preserve" if preserve_reasoning else "--no-reasoning-preserve"
         chat_template_kwargs = '{"reasoning_effort": "medium"}'
+
+    ngl_override, moe_flags = _detect_cpu_moe_flags(binary_path, n_cpu_moe, n_layers)
+    default_kv_cache = "q4_0"
+    default_repeat_penalty = "1.0" if is_qwen38 else "1.05"
 
     cmd = [
         str(binary_path),
@@ -1243,7 +1420,7 @@ def build_native_server_command(
         "--alias", profile.id,
         "--host", host,
         "--port", str(port),
-        "--n-gpu-layers", "99",
+        "--n-gpu-layers", ngl_override or "99",
         "--split-mode", "layer",
         "--ctx-size", str(effective_context),
         "--batch-size", "4096",
@@ -1253,16 +1430,68 @@ def build_native_server_command(
         "--reasoning-format", "deepseek", # C++ native extraction of <think> into reasoning_content field (prevents tool-call stalling)
         "--chat-template-kwargs", chat_template_kwargs,
         "--flash-attn", "on",             # Takes 'on', 'off', or 'auto'
-        "--cache-type-k", os.getenv("LLAMA_CACHE_TYPE_K", "q4_0"),
-        "--cache-type-v", os.getenv("LLAMA_CACHE_TYPE_V", "q4_0"),
+        "--cache-type-k", os.getenv("LLAMA_CACHE_TYPE_K", default_kv_cache),
+        "--cache-type-v", os.getenv("LLAMA_CACHE_TYPE_V", default_kv_cache),
         "--threads", "4",                 # Generation evaluation threads (matching Kaggle 4 vCPUs)
         "--threads-batch", "4",           # Batch prompt ingestion threads (prevents thread contention/jitter)
-        "--repeat-penalty", "1.05",       # Sampling anti-repetition protection against autoregressive repetition loops
+        "--repeat-penalty", default_repeat_penalty,
         "--repeat-last-n", "256",
     ]
+    if moe_flags:
+        cmd.extend(moe_flags)
+
+    if is_qwen38:
+        cmd.extend(["--tensor-split", "1,1", "--cache-ram", "16384", "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0"])
+        q38_help = ""
+        bin_p = Path(binary_path)
+        if bin_p.exists():
+            try:
+                res = subprocess.run([str(bin_p), "--help"], capture_output=True, text=True, timeout=5)
+                q38_help = (res.stdout or "") + "\n" + (res.stderr or "")
+            except Exception:
+                q38_help = ""
+        if "--no-context-shift" in q38_help:
+            cmd.append("--no-context-shift")
+        if "--checkpoint-every-n-tokens" in q38_help and "--ctx-checkpoints" in q38_help:
+            cmd.extend(["--checkpoint-every-n-tokens", "1024", "--ctx-checkpoints", "256"])
+        if "--presence-penalty" in q38_help:
+            cmd.extend(["--presence-penalty", "1.5"])
+        manifest = getattr(profile, "manifest", None)
+        has_mtp = bool(manifest and getattr(manifest, "auxiliary_tensors", None))
+        if has_mtp and "draft-mtp" in q38_help and "ngram-mod" in q38_help:
+            cmd.extend(["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2"])
+        elif not q38_help or "ngram-mod" in q38_help:
+            cmd.extend(["--spec-type", "ngram-mod"])
+        if not q38_help or "--spec-ngram-mod-n-match" in q38_help:
+            cmd.extend(["--spec-ngram-mod-n-match", "24"])
+        cmd.extend(["--spec-ngram-mod-n-min", "12", "--spec-ngram-mod-n-max", "256"])
+
+    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "0").lower() in ("1", "true", "yes")
+
+    if is_qwen4:
+        # Inspect binary capabilities once for optional Qwen4 flags (Engram -ot, draft-mtp, lazy mmap)
+        q4_help = ""
+        bin_p = Path(binary_path)
+        if bin_p.exists():
+            try:
+                res = subprocess.run([str(bin_p), "--help"], capture_output=True, text=True, timeout=5)
+                q4_help = (res.stdout or "") + "\n" + (res.stderr or "")
+            except Exception:
+                q4_help = ""
+
+        if not q4_help or "-ot" in q4_help or "--override-tensor" in q4_help:
+            cmd.extend(["-ot", "per_layer_token_embd=CPU"])
+        if "--load-mode" in q4_help and "--lazy-mode" in q4_help:
+            cmd.extend(["--load-mode", "mmap", "--lazy-mode", "on"])
+        if "--no-context-shift" in q4_help:
+            cmd.append("--no-context-shift")
+        if (not q4_help or "draft-mtp" in q4_help) and not spec_ngram:
+            cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+
+        # Official Qwen4 thinking/agentic sampling defaults
+        cmd.extend(["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0"])
 
     # Speculative Decoding: disabled by default to prevent n-gram repetition loops (can be toggled via LLAMA_SPEC_NGRAM=1)
-    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "0").lower() in ("1", "true", "yes")
     if spec_ngram:
         cmd.extend([
             "--spec-type", "ngram-mod",
@@ -1661,7 +1890,76 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
             return False, None
 
         body = self.rfile.read(content_length) if content_length > 0 else None
+        if body and self.path.startswith("/v1/"):
+            body = self._normalize_qwen4_reasoning(body)
         return True, body
+
+    @staticmethod
+    def _normalize_qwen4_reasoning(body: bytes) -> bytes:
+        """Normalize reasoning_effort and system message placement for Qwen4 and Qwen3.8 Jinja templates."""
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except Exception:
+            return body
+        if not isinstance(payload, dict):
+            return body
+
+        deployed_id = os.environ.get("DEPLOYED_MODEL_ID", "").lower()
+        req_model = str(payload.get("model", "")).lower()
+        is_qwen4 = "qwen4" in deployed_id or "qwen4" in req_model
+        is_qwen38 = "qwen38" in deployed_id or "qwen38" in req_model or "qwen-3.8" in deployed_id
+        if not is_qwen4 and not is_qwen38:
+            return body
+
+        effort_map = (
+            {"medium": "high", "none": "off", "minimal": "low"}
+            if is_qwen4
+            else {"high": "xhigh", "none": "low", "off": "low", "minimal": "low"}
+        )
+        changed = False
+        re_val = payload.get("reasoning_effort")
+        if isinstance(re_val, str) and re_val.lower() in effort_map:
+            payload["reasoning_effort"] = effort_map[re_val.lower()]
+            changed = True
+
+        ctk = payload.get("chat_template_kwargs")
+        if isinstance(ctk, dict):
+            ctk_re = ctk.get("reasoning_effort")
+            if isinstance(ctk_re, str) and ctk_re.lower() in effort_map:
+                ctk["reasoning_effort"] = effort_map[ctk_re.lower()]
+                changed = True
+            if is_qwen4 and ctk.get("enable_thinking") is False and ctk.get("reasoning_effort") not in ("off", None):
+                ctk["reasoning_effort"] = "off"
+                changed = True
+
+        if is_qwen38:
+            msgs = payload.get("messages")
+            if isinstance(msgs, list) and msgs:
+                # Keep messages[0] invariant for 100% KV-cache prefix reuse:
+                # promote only the first system/developer message to index 0, and
+                # convert any later system/developer messages to 'user' in place.
+                first_sys_idx = next(
+                    (i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") in ("system", "developer")),
+                    None,
+                )
+                if first_sys_idx is not None:
+                    new_msgs = []
+                    first_msg = dict(msgs[first_sys_idx])
+                    first_msg["role"] = "system"
+                    new_msgs.append(first_msg)
+                    for i, m in enumerate(msgs):
+                        if i == first_sys_idx:
+                            continue
+                        if isinstance(m, dict) and m.get("role") in ("system", "developer"):
+                            m_copy = dict(m)
+                            m_copy["role"] = "user"
+                            new_msgs.append(m_copy)
+                        else:
+                            new_msgs.append(m)
+                    payload["messages"] = new_msgs
+                    changed = True
+
+        return json.dumps(payload).encode("utf-8") if changed else body
 
     def validate_context_limits(self, body: Optional[bytes]) -> Tuple[bool, int, str, Optional[str]]:
         """
@@ -1679,10 +1977,13 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
 
         counter_url = f"http://127.0.0.1:{self.upstream_port}/v1/chat/completions/input_tokens"
         output_cap = int(os.environ.get("RESERVED_OUTPUT_TOKENS", os.environ.get("MAX_TOKENS", 8192)))
+        dynamic_max_chars = max(250000, int(self.max_context_tokens) * 5)
         try:
             validate_before_proxy(
                 payload,
-                counter=lambda p: count_using_local_llama_server(p, url=counter_url, timeout=10.0),
+                counter=lambda p: count_using_local_llama_server(
+                    p, url=counter_url, timeout=20.0, max_chars=dynamic_max_chars
+                ),
                 context_limit=self.max_context_tokens,
                 output_cap=output_cap,
                 parallel_slots=1,
@@ -1720,14 +2021,7 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
         request_id = str(uuid.uuid4())[:8]
         target_url = f"http://127.0.0.1:{self.upstream_port}{self.path}"
 
-        # 1. Hard Context Limit Check (Before acquiring slot)
-        if method == "POST" and self.path.startswith("/v1/chat/completions"):
-            valid_context, status_code, err_code, err_msg = self.validate_context_limits(body)
-            if not valid_context:
-                self.send_json_error(status_code, err_code, err_msg)
-                return
-
-        # 2. Atomic Dual-Slot Scheduler Admission (Strict Overload Guard)
+        # 1. Atomic Dual-Slot Scheduler Admission (Strict Overload Guard)
         # Dedicated reservation: Slot 1 for Main Agent, Slot 2 for Subagent
         # Both /v1/responses (Main Agent) and /v1/chat/completions (Subagent or Main) require slots
         requires_slot = (self.path in ("/v1/chat/completions", "/v1/responses", "/responses", "/chat/completions") and method == "POST")
@@ -1752,6 +2046,13 @@ class AuthenticatedGatewayHandler(http.server.BaseHTTPRequestHandler):
                 return
 
         try:
+            # 2. Hard Context Limit Check (Inside slot lock so /input_tokens never collides with active generation)
+            if method == "POST" and self.path.startswith("/v1/chat/completions"):
+                valid_context, status_code, err_code, err_msg = self.validate_context_limits(body)
+                if not valid_context:
+                    self.send_json_error(status_code, err_code, err_msg)
+                    return
+
             req_headers = {
                 k: v for k, v in self.headers.items()
                 if k.lower() not in ("host", "authorization", "content-length")
@@ -1873,6 +2174,7 @@ if __name__ == "__main__":
     # Reconstruct deployed ModelProfile
     model_data = json.loads(DEPLOYED_MODEL_JSON)
     model = ModelProfile(**model_data)
+    os.environ["DEPLOYED_MODEL_ID"] = model.id
     print(f"Target Deployed Model: {model.display_name} ({model.id})", flush=True)
 
     # 1. Environment & Strict GPU Check (Must be 2x T4s)
@@ -1891,7 +2193,7 @@ if __name__ == "__main__":
         print(f"[CRITICAL ERROR] Could not find target model '{model.filename}' in /kaggle/input. Aborting.", flush=True)
         sys.exit(1)
 
-    model_size_gb = model_file.stat().st_size / (1024 ** 3)
+    model_size_gb = compute_total_gguf_size_bytes(model_file) / (1024 ** 3)
 
     # Inspect dynamic GGUF binary headers & caution against auxiliary tensors
     print(f"\n[Phase 2.1] Inspecting GGUF binary metadata for '{model_file.name}'...", flush=True)
@@ -1916,6 +2218,7 @@ if __name__ == "__main__":
         target_context=target_ctx,
         num_gpus=len(gpus),
         has_vision_active=has_vision,
+        gguf_n_layers=gguf_meta.get("n_layers"),
     )
     print(f"Status: {adm_msg}", flush=True)
     print(f"Allocations: {breakdown}", flush=True)
@@ -1945,6 +2248,8 @@ if __name__ == "__main__":
         port=8080,
         host="127.0.0.1",
         mmproj_path=mmproj_file if has_vision else None,
+        n_cpu_moe=int(breakdown.get("n_cpu_moe", 0)),
+        n_layers=int(gguf_meta.get("n_layers", getattr(model, "n_layers", 64))),
     )
     print("Launching llama-server on 127.0.0.1:8080...", flush=True)
     server_proc = subprocess.Popen(server_cmd)
@@ -2091,7 +2396,7 @@ if __name__ == "__main__":
             ],
             "max_tokens": 32,
             "stream": True,
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"} if "qwen4" in model.id.lower() else {"enable_thinking": False},
         }).encode("utf-8")
 
         gw_http_req = urllib.request.Request(
@@ -2208,7 +2513,7 @@ if __name__ == "__main__":
             "messages": [{"role": "user", "content": "Call echo with message 'hello_subtask5'"}],
             "tools": [{"type": "function", "function": {"name": "echo", "parameters": {"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]}}}],
             "max_tokens": 64,
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "off"} if "qwen4" in model.id.lower() else {"enable_thinking": False},
         }).encode("utf-8")
         tool_probe_req = urllib.request.Request(
             "http://127.0.0.1:4000/v1/chat/completions",

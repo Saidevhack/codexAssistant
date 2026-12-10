@@ -22,6 +22,36 @@ except ImportError:
     pass
 
 
+def _detect_cpu_moe_flags(binary_path: Path | str, n_cpu_moe: int, n_layers: int) -> Tuple[Optional[str], List[str]]:
+    """
+    Determine the best CPU MoE offload flags supported by the llama-server binary.
+    Returns (n_gpu_layers_override_or_None, extra_flags).
+    """
+    if n_cpu_moe <= 0:
+        return None, []
+
+    help_text = ""
+    bin_p = Path(binary_path)
+    if bin_p.exists():
+        try:
+            res = subprocess.run([str(bin_p), "--help"], capture_output=True, text=True, timeout=5)
+            help_text = (res.stdout or "") + "\n" + (res.stderr or "")
+        except Exception:
+            help_text = ""
+
+    if not help_text or "--n-cpu-moe" in help_text:
+        return None, ["--n-cpu-moe", str(n_cpu_moe)]
+    if "-ncmoe" in help_text:
+        return None, ["-ncmoe", str(n_cpu_moe)]
+    if "--override-tensor" in help_text or "-ot" in help_text:
+        layer_indices = "|".join(str(i) for i in range(n_cpu_moe))
+        return None, ["-ot", f"blk\\.({layer_indices})\\.ffn_.*_exps\\.=CPU"]
+
+    # Fallback for older llama.cpp builds without MoE tensor override support
+    gpu_layers = max(1, n_layers - n_cpu_moe)
+    return str(gpu_layers), []
+
+
 def build_native_server_command(
     binary_path: Path | str,
     model_path: Path | str,
@@ -30,6 +60,8 @@ def build_native_server_command(
     port: int = 8080,
     host: str = "127.0.0.1",
     mmproj_path: Optional[Path | str] = None,
+    n_cpu_moe: int = 0,
+    n_layers: int = 64,
 ) -> List[str]:
     """
     Construct the native llama-server command line adhering to Subtask 1 architecture.
@@ -41,16 +73,28 @@ def build_native_server_command(
     pid = getattr(profile, "id", "").lower()
     pfn = str(getattr(profile, "filename", "")).lower()
     is_qwen36 = "qwen36" in pid or "qwen-3.6" in pid or "qwen3.6" in pfn or "qwen36" in pfn
+    is_qwen38 = "qwen38" in pid or "qwen-3.8" in pid or "qwen3.8" in pfn or "qwen38" in pfn
+    is_qwen4 = "qwen4" in pid or "qwen-4" in pid or "qwen4" in pfn
 
     if is_qwen36:
         # Qwen 3.6 uses native XML tool calls (JSON mode breaks streaming llama-server parser) + reasoning preservation
         reasoning_flag = "--reasoning-preserve"
         chat_template_kwargs = '{"reasoning_effort": "medium", "tool_call_format": "xml"}'
+    elif is_qwen4:
+        # Qwen 4 Jinja template supports only: xhigh, high, low, off
+        preserve_reasoning = getattr(profile, "preserve_reasoning", True) or os.getenv("REASONING_PRESERVE", "").lower() in ("1", "true", "yes")
+        reasoning_flag = "--reasoning-preserve" if preserve_reasoning else "--no-reasoning-preserve"
+        chat_template_kwargs = '{"reasoning_effort": "high"}'
     else:
-        # Default architecture for remaining models (e.g. Ornith, Qwen 3.8, etc.) is preserved without disturbance
-        preserve_reasoning = getattr(profile, "preserve_reasoning", False) or os.getenv("REASONING_PRESERVE", "").lower() in ("1", "true", "yes")
+        # Preserve reasoning by default for Qwen 3.8 multi-step tool calling
+        preserve_default = is_qwen38
+        preserve_reasoning = getattr(profile, "preserve_reasoning", preserve_default) or os.getenv("REASONING_PRESERVE", "").lower() in ("1", "true", "yes")
         reasoning_flag = "--reasoning-preserve" if preserve_reasoning else "--no-reasoning-preserve"
         chat_template_kwargs = '{"reasoning_effort": "medium"}'
+
+    ngl_override, moe_flags = _detect_cpu_moe_flags(binary_path, n_cpu_moe, n_layers)
+    default_kv_cache = "q4_0"
+    default_repeat_penalty = "1.0" if is_qwen38 else "1.05"
 
     cmd = [
         str(binary_path),
@@ -58,7 +102,7 @@ def build_native_server_command(
         "--alias", profile.id,
         "--host", host,
         "--port", str(port),
-        "--n-gpu-layers", "99",
+        "--n-gpu-layers", ngl_override or "99",
         "--split-mode", "layer",
         "--ctx-size", str(effective_context),
         "--batch-size", "4096",
@@ -68,16 +112,68 @@ def build_native_server_command(
         "--reasoning-format", "deepseek", # C++ native extraction of <think> into reasoning_content field (prevents tool-call stalling)
         "--chat-template-kwargs", chat_template_kwargs,
         "--flash-attn", "on",             # Takes 'on', 'off', or 'auto'
-        "--cache-type-k", os.getenv("LLAMA_CACHE_TYPE_K", "q4_0"),
-        "--cache-type-v", os.getenv("LLAMA_CACHE_TYPE_V", "q4_0"),
+        "--cache-type-k", os.getenv("LLAMA_CACHE_TYPE_K", default_kv_cache),
+        "--cache-type-v", os.getenv("LLAMA_CACHE_TYPE_V", default_kv_cache),
         "--threads", "4",                 # Generation evaluation threads (matching Kaggle 4 vCPUs)
         "--threads-batch", "4",           # Batch prompt ingestion threads (prevents thread contention/jitter)
-        "--repeat-penalty", "1.05",       # Sampling anti-repetition protection against autoregressive repetition loops
+        "--repeat-penalty", default_repeat_penalty,
         "--repeat-last-n", "256",
     ]
+    if moe_flags:
+        cmd.extend(moe_flags)
+
+    if is_qwen38:
+        cmd.extend(["--tensor-split", "1,1", "--cache-ram", "16384", "--temp", "0.6", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0"])
+        q38_help = ""
+        bin_p = Path(binary_path)
+        if bin_p.exists():
+            try:
+                res = subprocess.run([str(bin_p), "--help"], capture_output=True, text=True, timeout=5)
+                q38_help = (res.stdout or "") + "\n" + (res.stderr or "")
+            except Exception:
+                q38_help = ""
+        if "--no-context-shift" in q38_help:
+            cmd.append("--no-context-shift")
+        if "--checkpoint-every-n-tokens" in q38_help and "--ctx-checkpoints" in q38_help:
+            cmd.extend(["--checkpoint-every-n-tokens", "1024", "--ctx-checkpoints", "256"])
+        if "--presence-penalty" in q38_help:
+            cmd.extend(["--presence-penalty", "1.5"])
+        manifest = getattr(profile, "manifest", None)
+        has_mtp = bool(manifest and getattr(manifest, "auxiliary_tensors", None))
+        if has_mtp and "draft-mtp" in q38_help and "ngram-mod" in q38_help:
+            cmd.extend(["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2"])
+        elif not q38_help or "ngram-mod" in q38_help:
+            cmd.extend(["--spec-type", "ngram-mod"])
+        if not q38_help or "--spec-ngram-mod-n-match" in q38_help:
+            cmd.extend(["--spec-ngram-mod-n-match", "24"])
+        cmd.extend(["--spec-ngram-mod-n-min", "12", "--spec-ngram-mod-n-max", "256"])
+
+    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "0").lower() in ("1", "true", "yes")
+
+    if is_qwen4:
+        # Inspect binary capabilities once for optional Qwen4 flags (Engram -ot, draft-mtp, lazy mmap)
+        q4_help = ""
+        bin_p = Path(binary_path)
+        if bin_p.exists():
+            try:
+                res = subprocess.run([str(bin_p), "--help"], capture_output=True, text=True, timeout=5)
+                q4_help = (res.stdout or "") + "\n" + (res.stderr or "")
+            except Exception:
+                q4_help = ""
+
+        if not q4_help or "-ot" in q4_help or "--override-tensor" in q4_help:
+            cmd.extend(["-ot", "per_layer_token_embd=CPU"])
+        if "--load-mode" in q4_help and "--lazy-mode" in q4_help:
+            cmd.extend(["--load-mode", "mmap", "--lazy-mode", "on"])
+        if "--no-context-shift" in q4_help:
+            cmd.append("--no-context-shift")
+        if (not q4_help or "draft-mtp" in q4_help) and not spec_ngram:
+            cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+
+        # Official Qwen4 thinking/agentic sampling defaults
+        cmd.extend(["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0"])
 
     # Speculative Decoding: disabled by default to prevent n-gram repetition loops (can be toggled via LLAMA_SPEC_NGRAM=1)
-    spec_ngram = os.getenv("LLAMA_SPEC_NGRAM", "0").lower() in ("1", "true", "yes")
     if spec_ngram:
         cmd.extend([
             "--spec-type", "ngram-mod",

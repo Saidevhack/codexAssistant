@@ -10,12 +10,10 @@ from __future__ import annotations
 
 import csv
 import json
-import subprocess
-import tempfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from kaggle.config.auth_config.manager import load_accounts
+from kaggle.config.auth_config.manager import load_accounts, run_kaggle_cli
 
 
 def get_active_kernel_ref(custom_slug: Optional[str] = None) -> str:
@@ -33,12 +31,9 @@ def query_kernel_status(kernel_ref: Optional[str] = None) -> Tuple[str, str]:
     """
     ref = kernel_ref or get_active_kernel_ref()
     try:
-        proc = subprocess.run(
-            ["kaggle", "kernels", "status", ref],
-            capture_output=True,
-            text=True,
+        proc = run_kaggle_cli(
+            ["kernels", "status", ref],
             timeout=20,
-            check=False,
         )
         out = (proc.stdout + proc.stderr).strip()
         lower = out.lower()
@@ -92,12 +87,9 @@ def stop_gpu_kernel(kernel_ref: Optional[str] = None) -> Tuple[bool, str]:
 
     # Step 2: Immediate kernel deletion via official Kaggle CLI
     try:
-        del_proc = subprocess.run(
-            ["kaggle", "kernels", "delete", "-y", ref],
-            capture_output=True,
-            text=True,
+        del_proc = run_kaggle_cli(
+            ["kernels", "delete", "-y", ref],
             timeout=15,
-            check=False,
         )
         if del_proc.returncode == 0:
             return True, f"Kernel '{ref}' was deleted via Kaggle API. Running session halted and GPU quota released."
@@ -114,12 +106,9 @@ def stop_gpu_kernel(kernel_ref: Optional[str] = None) -> Tuple[bool, str]:
 def list_active_running_kernels() -> List[dict]:
     """List recent kernels with their current execution status."""
     try:
-        res = subprocess.run(
-            ["kaggle", "kernels", "list", "--mine", "--page-size", "10", "--csv"],
-            capture_output=True,
-            text=True,
+        res = run_kaggle_cli(
+            ["kernels", "list", "--mine", "--page-size", "10", "--csv"],
             timeout=25,
-            check=False,
         )
         if res.returncode != 0:
             return []

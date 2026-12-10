@@ -36,20 +36,21 @@ def get_qwen36_35b(slots: int = 1) -> ModelProfile:
     user_fallback = [f"{user}/qwen36-35b-a3b-q4km"] if user else []
 
     is_single = (slots == 1)
-    disp = "Qwen-3.6-35B (Vision / Multimodal - 1 Slot x 131k)" if is_single else "Qwen-3.6-35B (Vision / Multimodal - 2 Slots x 64k)"
+    disp = "Qwen-3.6-35B (Vision / Multimodal - 1 Slot x 200k)" if is_single else "Qwen-3.6-35B (Vision / Multimodal - 2 Slots x 64k)"
 
     return ModelProfile(
         id="qwen36-35b",
         display_name=disp,
         filename="qwen36-35b-a3b-q4km.gguf",
         has_vision=True,
-        context_size=131072,
+        context_size=200000 if is_single else 131072,
         parallel_slots=slots,
         weight_size_gb=21.5,
         quantization="Q4_K_M",
         gpu_target="NVIDIA Tesla T4 x2",
         split_mode="LAYER",
         preserve_reasoning=True,
+        is_moe=True,
         dataset_source="saitejavenkatavinay/qwen36-35b-a3b-q4km",
         fallback_sources=user_fallback + [
             "saitejavenkatavinay/qwen36-35b-a3b-q4km",
@@ -90,21 +91,22 @@ def get_qwen36_35b_2slot() -> ModelProfile:
 
 
 def get_qwen38_27b_1slot() -> ModelProfile:
-    """Qwen-3.8-27B: Single-slot big context window (128,000 tokens / 1 Slot)."""
+    """Qwen-3.8-27B: Single-slot big context window (200,000 tokens / 1 Slot)."""
     user = get_active_username()
     user_fallback = [f"{user}/ornith-qwen38-27b"] if user else []
 
     return ModelProfile(
         id="qwen38-27b-1slot",
-        display_name="Qwen-3.8-27B (Big Context - 128k / 1 Slot)",
+        display_name="Qwen-3.8-27B (Big Context - 150k / 1 Slot)",
         filename="Qwen3.8-27B-Q4_K_M.gguf",
         has_vision=True,
-        context_size=128000,
+        context_size=150000,
         parallel_slots=1,
         weight_size_gb=16.5,
         quantization="Q4_K_M",
         gpu_target="NVIDIA Tesla T4 x2",
         split_mode="LAYER",
+        preserve_reasoning=True,
         model_source="saitejavenkatavinay/ornith-qwen38-27b/gguf/q4-k-m-vision/1",
         dataset_source="saitejavenkatavinay/ornith-qwen38-27b",
         fallback_sources=user_fallback + [
@@ -121,7 +123,7 @@ def get_qwen38_27b_1slot() -> ModelProfile:
             model_id="qwen38-27b-1slot",
             gguf_source_repo="saitejavenkatavinay/ornith-qwen38-27b",
             gguf_filename="Qwen3.8-27B-Q4_K_M.gguf",
-            context_length=128000,
+            context_length=150000,
             projector_filename="mmproj-Qwen3.8-27B-f16.gguf",
             projector_source_repo="saitejavenkatavinay/qwen36-35b-mmproj",
             capabilities=ModelCapabilities(
@@ -186,6 +188,59 @@ def get_qwen38_27b(slots: int = 2) -> ModelProfile:
     return get_qwen38_27b_2slot()
 
 
+def get_qwen4_35b(slots: int = 1) -> ModelProfile:
+    """Qwen-4-35B-A3B: Kaggle Model (Single Slot 64k)."""
+    user = get_active_username()
+    user_fallback = [f"{user}/qwen4-35b-a3b-gguf"] if user else []
+
+    return ModelProfile(
+        id="qwen4-35b",
+        display_name="Qwen-4-35B-A3B (1 Slot x 128k)",
+        filename="qwen4-35b-a3b-q4km.gguf",
+        has_vision=False,
+        context_size=131072,
+        parallel_slots=1,
+        weight_size_gb=33.75,
+        quantization="UD-Q4_K_XL",
+        gpu_target="NVIDIA Tesla T4 x2",
+        split_mode="LAYER",
+        preserve_reasoning=True,
+        is_moe=True,
+        model_source="saitejavenkatavinay/qwen4-35b-a3b-gguf/gguf/default/1",
+        dataset_source="",
+        fallback_sources=user_fallback + [
+            "saitejavenkatavinay/qwen4-35b-a3b-gguf",
+        ],
+        filename_patterns=[
+            "*Qwen4*35B*UD-Q4_K_XL*.gguf",
+            "*qwen*4*35b*q4_k_m*.gguf",
+            "*qwen*4*35b*.gguf",
+            "*qwen4*.gguf",
+            "*.gguf",
+        ],
+        extra_metadata={
+            "runtime_dataset": "rohitvijayadapa2006/qwen4-runtime-cuda12-sm75",
+        },
+        manifest=ModelCompatibilityManifest(
+            model_id="qwen4-35b",
+            gguf_source_repo="saitejavenkatavinay/qwen4-35b-a3b-gguf",
+            gguf_filename="qwen4-35b-a3b-q4km.gguf",
+            context_length=131072,
+            capabilities=ModelCapabilities(
+                text=CapabilityState.VERIFIED_BASIC,
+                vision_simple=CapabilityState.UNSUPPORTED,
+                vision_complex=CapabilityState.UNSUPPORTED,
+                tool_calling=CapabilityState.VERIFIED_BASIC,
+            ),
+        ),
+    )
+
+
+def get_qwen4_35b_1slot() -> ModelProfile:
+    """Qwen-4-35B-A3B Single-Slot (64k / 1 Slot)."""
+    return get_qwen4_35b(slots=1)
+
+
 class ModelCatalog:
     """Registry maintaining active Qwen models."""
 
@@ -196,6 +251,7 @@ class ModelCatalog:
             get_qwen36_35b_2slot(),
             get_qwen38_27b_1slot(),
             get_qwen38_27b_2slot(),
+            get_qwen4_35b_1slot(),
         ]
 
     @classmethod
@@ -205,6 +261,9 @@ class ModelCatalog:
     @classmethod
     def get_by_id(cls, model_id: str) -> Optional[ModelProfile]:
         norm = model_id.strip().lower().replace("_", "-").replace(".", "")
+        # Specific match for Qwen 4 35B (1-slot 64k)
+        if norm in ("qwen4-35b-1slot", "qwen4-1slot", "qwen-4-1slot", "qwen4-35b", "qwen4"):
+            return get_qwen4_35b_1slot()
         # Specific match for Qwen 3.6 1-slot vs 2-slot
         if norm in ("qwen36-35b-1slot", "qwen36-1slot", "qwen-36-1slot", "36-1slot", "qwen36-35b", "qwen36"):
             return get_qwen36_35b_1slot()
@@ -233,6 +292,9 @@ class ModelCatalog:
         Merges common runtime wheels with model-specific fixed paths.
         """
         datasets = list(COMMON_RUNTIME_DATASETS)
+        custom_runtime = model.extra_metadata.get("runtime_dataset") if getattr(model, "extra_metadata", None) else None
+        if custom_runtime:
+            datasets = [custom_runtime if d.endswith("ornith-runtime-cuda12-sm75") else d for d in datasets]
         models = []
 
         if model.dataset_source and model.dataset_source not in datasets:

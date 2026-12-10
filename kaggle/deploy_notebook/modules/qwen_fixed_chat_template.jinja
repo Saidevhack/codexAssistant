@@ -180,7 +180,7 @@
         {%- endfor %}
         {{- '\n</tools>' }}
         {%- if _tool_format == 'json' %}
-            {{- '\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n' }}
+            {{- '\n\nIf you choose to call a function, reply using the following format (you may include brief commentary before it):\n\n' }}
             {%- if ns_state.thinking %}
                 {{- '<think>\nBrief explanation of tool call\n</think>\n' }}
             {%- endif %}
@@ -190,13 +190,13 @@
             {%- endif %}
             {{- '- Function calls MUST follow the specified format: a single JSON object with "name" and "arguments" keys inside <tool_call></tool_call> XML tags.\n' }}
             {%- if ns_state.thinking %}
-                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, with NO conversational text before it.\n' }}
+                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, together with any brief commentary in the same response (never end a turn with only commentary before a tool call).\n' }}
             {%- else %}
-                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, with NO conversational text before it.\n' }}
+                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, together with any brief commentary in the same response (never end a turn with only commentary before a tool call).\n' }}
             {%- endif %}
             {{- '- The <tool_call> tag MUST be at the very beginning of a new line, with NO spaces or indentation before it.\n- To call multiple functions, output a separate, completely closed <tool_call></tool_call> block for EACH function. Do NOT nest <tool_call> blocks.\n- If you have all necessary data, provide your final answer directly to the user without any tool call.\n</IMPORTANT>' }}
         {%- else %}
-            {{- '\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n' }}
+            {{- '\n\nIf you choose to call a function, reply using the following format (you may include brief commentary before it):\n\n' }}
             {%- if ns_state.thinking %}
                 {{- '<think>\nBrief explanation of tool call\n</think>\n' }}
             {%- endif %}
@@ -206,9 +206,9 @@
             {%- endif %}
             {{- '- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags.\n' }}
             {%- if ns_state.thinking %}
-                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, with NO conversational text before it.\n' }}
+                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY after thinking, together with any brief commentary in the same response (never end a turn with only commentary before a tool call).\n' }}
             {%- else %}
-                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, with NO conversational text before it.\n' }}
+                {{- '- If you choose to call a tool, you MUST output the <tool_call> block IMMEDIATELY, together with any brief commentary in the same response (never end a turn with only commentary before a tool call).\n' }}
             {%- endif %}
             {{- '- The <tool_call> and <function> tags MUST be at the very beginning of a new line, with NO spaces or indentation before them.\n- To call multiple functions, output a separate, completely closed <tool_call></tool_call> block for EACH function. Do NOT nest <tool_call> blocks.\n- If you have all necessary data, provide your final answer directly to the user without any tool call.\n</IMPORTANT>' }}
         {%- endif %}

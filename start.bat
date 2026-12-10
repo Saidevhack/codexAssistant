@@ -24,6 +24,9 @@ if "%1"=="--hub" goto :hub
 if "%1"=="kaggle" goto :hub
 if "%1"=="mcp" goto :mcp
 if "%1"=="--mcp" goto :mcp
+if "%1"=="desktop" goto :desktop
+if "%1"=="--desktop" goto :desktop
+if "%1"=="app" goto :desktop
 
 "%ASSISTANT_ROOT%\.venv\Scripts\python.exe" -m codex.runner "%CALLER_DIR%" %*
 set RUNNER_EXIT=%ERRORLEVEL%
@@ -43,6 +46,12 @@ goto :done
 shift
 cd /d "%ASSISTANT_ROOT%"
 "%ASSISTANT_ROOT%\.venv\Scripts\python.exe" -m codex.mcp %1 %2 %3 %4 %5 %6 %7 %8 %9
+goto :done
+
+:desktop
+shift
+cd /d "%ASSISTANT_ROOT%"
+"%ASSISTANT_ROOT%\.venv\Scripts\python.exe" -m codex.universal_proxy desktop %1 %2 %3 %4 %5 %6 %7 %8 %9
 goto :done
 
 :done

@@ -8,6 +8,8 @@ Resolves:
 from __future__ import annotations
 
 import os
+import re
+import struct
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -49,10 +51,18 @@ def read_gguf_metadata_summary(model_path: Path) -> Dict[str, Any]:
             summary["valid_gguf"] = True
 
             # Detect architecture names in header string table
-            for arch in [b"qwen2", b"qwen3", b"qwen2.5", b"llama", b"deepseek"]:
+            for arch in [b"qwen4moe", b"qwen4", b"qwen35moe", b"qwen3moe", b"qwen3", b"qwen2.5", b"qwen2", b"llama", b"deepseek"]:
                 if arch in header_chunk:
                     summary["architecture"] = arch.decode("ascii")
                     break
+
+            # Extract <arch>.block_count (GGUF_TYPE_UINT32 = 4) if present in header
+            bc_marker = b".block_count\x04\x00\x00\x00"
+            bc_idx = header_chunk.find(bc_marker)
+            if bc_idx != -1 and bc_idx + len(bc_marker) + 4 <= len(header_chunk):
+                layer_val = struct.unpack("<I", header_chunk[bc_idx + len(bc_marker):bc_idx + len(bc_marker) + 4])[0]
+                if 1 <= layer_val <= 256:
+                    summary["n_layers"] = layer_val
 
             if b"tokenizer.chat_template" in header_chunk or b"chat_template" in header_chunk:
                 summary["has_chat_template"] = True
@@ -81,27 +91,56 @@ def read_gguf_metadata_summary(model_path: Path) -> Dict[str, Any]:
     return summary
 
 
+_SPLIT_GGUF_RE = re.compile(r"^(.+)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def compute_total_gguf_size_bytes(model_file: Path) -> int:
+    """Return total byte size across all split parts if model_file is a split GGUF."""
+    m = _SPLIT_GGUF_RE.match(model_file.name)
+    if not m:
+        return model_file.stat().st_size
+    prefix, _idx, total = m.groups()
+    split_files = sorted(model_file.parent.glob(f"{prefix}-*-of-{total}.gguf"))
+    if not split_files:
+        return model_file.stat().st_size
+    return sum(p.stat().st_size for p in split_files if p.is_file())
+
+
+def _is_non_first_split_gguf(path: Path) -> bool:
+    """Return True if path is a split GGUF shard other than shard 00001."""
+    m = _SPLIT_GGUF_RE.match(path.name)
+    return bool(m and m.group(2) != "00001")
+
+
 def find_model_weights(profile: ModelProfile, search_root: Path | str = "/kaggle/input") -> Tuple[bool, Path | None, str]:
     """
     Deterministically search Kaggle input mounts for the SPECIFIC model profile filename.
-    Never grabs an arbitrary first-found GGUF.
+    Never grabs an arbitrary first-found GGUF or a non-first split GGUF shard.
     """
     root = Path(search_root)
     if not root.exists():
         root = Path(".")
 
     # 1. Exact filename match for target profile
-    for p in root.rglob(profile.filename):
-        if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024:
-            size_gb = p.stat().st_size / (1024 ** 3)
-            return True, p.resolve(), f"Resolved target model '{profile.id}' ({size_gb:.2f} GB) at {p.resolve()}"
+    exact_matches = sorted(
+        (p for p in root.rglob(profile.filename) if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024 and not _is_non_first_split_gguf(p)),
+        key=lambda p: str(p),
+    )
+    if exact_matches:
+        chosen = exact_matches[0].resolve()
+        size_gb = compute_total_gguf_size_bytes(chosen) / (1024 ** 3)
+        return True, chosen, f"Resolved target model '{profile.id}' ({size_gb:.2f} GB) at {chosen}"
 
     # 2. Strict pattern matching for target profile
     for pattern in profile.filename_patterns:
-        for p in root.rglob(pattern):
-            if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024:
-                size_gb = p.stat().st_size / (1024 ** 3)
-                return True, p.resolve(), f"Matched target pattern '{pattern}' ({size_gb:.2f} GB) at {p.resolve()}"
+        matches = sorted(
+            (p for p in root.rglob(pattern) if p.is_file() and p.stat().st_size > 1 * 1024 * 1024 * 1024 and not _is_non_first_split_gguf(p)),
+            key=lambda p: str(p),
+        )
+        if matches:
+            chosen = matches[0].resolve()
+            size_gb = compute_total_gguf_size_bytes(chosen) / (1024 ** 3)
+            return True, chosen, f"Matched target pattern '{pattern}' ({size_gb:.2f} GB) at {chosen}"
 
     return False, None, f"Deterministic search failed: target model '{profile.id}' ({profile.filename}) not found in {root}."
 

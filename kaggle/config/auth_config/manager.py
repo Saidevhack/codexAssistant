@@ -14,8 +14,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from kaggle.config.auth_config.models import KaggleAccount
 
@@ -200,6 +201,42 @@ def apply_active_credentials(
     return json_path
 
 
+def _is_workspace_kaggle_shadow(entry: str, workspace_root: Path) -> bool:
+    """Return True if a PYTHONPATH entry exposes the local kaggle/ hub package over PyPI's kaggle CLI."""
+    stripped = entry.strip()
+    if not stripped:
+        return True
+    try:
+        resolved = Path(stripped).resolve()
+    except OSError:
+        return False
+    if os.path.normcase(str(resolved)) == os.path.normcase(str(workspace_root.resolve())):
+        return True
+    lowered_parts = {part.lower() for part in resolved.parts}
+    if ("site-packages" in lowered_parts or "dist-packages" in lowered_parts):
+        return False
+    return (resolved / "kaggle" / "cli.py").is_file()
+
+
+def build_kaggle_cli_env(base_env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """Build an isolated process environment so PyPI's kaggle CLI is not shadowed by local kaggle/cli.py."""
+    env = dict(base_env if base_env is not None else os.environ)
+    workspace_root = Path(__file__).resolve().parents[3]
+    raw_pythonpath = env.get("PYTHONPATH", "")
+    if raw_pythonpath:
+        kept = [
+            entry
+            for entry in raw_pythonpath.split(os.pathsep)
+            if not _is_workspace_kaggle_shadow(entry, workspace_root)
+        ]
+        if kept:
+            env["PYTHONPATH"] = os.pathsep.join(kept)
+        else:
+            env.pop("PYTHONPATH", None)
+    env["PYTHONSAFEPATH"] = "1"
+    return env
+
+
 def get_kaggle_cmd() -> str:
     """Resolve the kaggle CLI executable path."""
     import shutil
@@ -218,16 +255,33 @@ def get_kaggle_cmd() -> str:
     return "kaggle"
 
 
+def run_kaggle_cli(
+    args: List[str],
+    *,
+    timeout: Optional[float] = 60,
+    cwd: Optional[Path] = None,
+) -> subprocess.CompletedProcess:
+    """Execute the PyPI kaggle CLI safely with workspace-shadowing paths stripped."""
+    cmd = [get_kaggle_cmd(), *args]
+    safe_cwd = str(cwd) if cwd is not None else tempfile.gettempdir()
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+        env=build_kaggle_cli_env(),
+        cwd=safe_cwd,
+    )
+
+
 def verify_account(username: Optional[str] = None) -> Tuple[bool, str]:
     """
     Validate that the current active Kaggle credentials work against the Kaggle CLI API.
     """
     try:
-        proc = subprocess.run(
-            [get_kaggle_cmd(), "kernels", "list", "--mine", "--page-size", "1"],
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = run_kaggle_cli(
+            ["kernels", "list", "--mine", "--page-size", "1"],
             timeout=15,
         )
         if proc.returncode == 0:

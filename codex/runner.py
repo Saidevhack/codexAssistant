@@ -12,6 +12,7 @@ Lifecycle:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import socket
@@ -19,8 +20,9 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Optional, Tuple
 
 # Ensure codexAssistant root is always in sys.path regardless of cwd
 project_root = Path(__file__).resolve().parent.parent
@@ -30,6 +32,11 @@ if str(project_root) not in sys.path:
 from codex.config.storage import get_appdata_dir
 from codex.probe import run_launch_probe
 from codex.proxy.handler import CodexProxyHandler, ThreadingHTTPServer, get_active_model_id
+from codex.universal_proxy import (
+    DEFAULT_UNIVERSAL_PROXY_PORT,
+    start_universal_proxy,
+    stop_universal_proxy,
+)
 
 
 def _is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
@@ -108,10 +115,120 @@ def cleanup_stale_daemons() -> None:
             pass
 
 
+def _extract_toml_section(toml_text: str, header: str) -> str:
+    """Extract a `[header]` table block (up to the next `[...]` header or EOF)."""
+    pattern = re.compile(
+        rf"(?ms)^\[{re.escape(header)}\]\s*\r?\n.*?(?=^\[|\Z)"
+    )
+    match = pattern.search(toml_text)
+    return match.group(0).strip() if match else ""
+
+
+def _ensure_dir_junction_or_copy(src: Path, dst: Path) -> None:
+    """Mirror `src` into `dst` using a directory junction on Windows or copy fallback."""
+    if not src.exists() or dst.exists():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+        except Exception:
+            pass
+    if dst.exists():
+        return
+    try:
+        os.symlink(src, dst, target_is_directory=True)
+        return
+    except Exception:
+        pass
+    try:
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+    except Exception:
+        pass
+
+
+def sync_bundled_plugins_and_node_repl(
+    appdata_path: Path,
+    template_cfg: Optional[Path] = None,
+    user_codex_dir: Optional[Path] = None,
+) -> None:
+    """Ensure isolated CODEX_HOME has bundled plugins, marketplaces, and node_repl config."""
+    template_path = template_cfg or (Path(__file__).resolve().parent / "config" / "codex_profile.toml")
+    cfg_path = appdata_path / "config.toml"
+
+    if not cfg_path.exists() or cfg_path.stat().st_size == 0:
+        if template_path.exists():
+            appdata_path.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(template_path, cfg_path)
+    elif template_path.exists():
+        try:
+            cfg_text = cfg_path.read_text(encoding="utf-8")
+            tpl_text = template_path.read_text(encoding="utf-8")
+            cfg_data: Dict[str, object] = tomllib.loads(cfg_text)
+            tpl_data: Dict[str, object] = tomllib.loads(tpl_text)
+        except Exception:
+            cfg_data = {}
+            tpl_data = {}
+            cfg_text = ""
+            tpl_text = ""
+
+        if tpl_data:
+            missing_headers: List[str] = []
+            cfg_marketplaces = cfg_data.get("marketplaces") if isinstance(cfg_data.get("marketplaces"), dict) else {}
+            tpl_marketplaces = tpl_data.get("marketplaces") if isinstance(tpl_data.get("marketplaces"), dict) else {}
+            if "openai-bundled" in tpl_marketplaces and "openai-bundled" not in cfg_marketplaces:
+                missing_headers.append("marketplaces.openai-bundled")
+
+            cfg_plugins = cfg_data.get("plugins") if isinstance(cfg_data.get("plugins"), dict) else {}
+            tpl_plugins = tpl_data.get("plugins") if isinstance(tpl_data.get("plugins"), dict) else {}
+            for plugin_key in tpl_plugins:
+                if plugin_key not in cfg_plugins:
+                    missing_headers.append(f'plugins."{plugin_key}"')
+
+            cfg_mcp = cfg_data.get("mcp_servers") if isinstance(cfg_data.get("mcp_servers"), dict) else {}
+            tpl_mcp = tpl_data.get("mcp_servers") if isinstance(tpl_data.get("mcp_servers"), dict) else {}
+            if "node_repl" in tpl_mcp and "node_repl" not in cfg_mcp:
+                missing_headers.extend(["mcp_servers.node_repl", "mcp_servers.node_repl.env"])
+
+            blocks_to_append = [
+                block
+                for header in missing_headers
+                if (block := _extract_toml_section(tpl_text, header))
+            ]
+            if blocks_to_append:
+                separator = "\n\n" if cfg_text and not cfg_text.endswith("\n\n") else ""
+                if cfg_text and not cfg_text.endswith("\n"):
+                    separator = "\n\n"
+                cfg_path.write_text(
+                    cfg_text.rstrip() + "\n\n" + "\n\n".join(blocks_to_append) + "\n",
+                    encoding="utf-8",
+                )
+
+    source_codex = user_codex_dir or (Path.home() / ".codex")
+    if source_codex.exists() and source_codex.resolve() != appdata_path.resolve():
+        for rel in (
+            Path("plugins") / "cache" / "openai-bundled",
+            Path(".tmp") / "bundled-marketplaces" / "openai-bundled",
+        ):
+            _ensure_dir_junction_or_copy(source_codex / rel, appdata_path / rel)
+
+
 def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
     """Run the complete CodexAssistant session with in-process proxy lifecycle."""
     verbose = any(a in ("-v", "--verbose") for a in extra_args)
-    cli_extra_args = [a for a in extra_args if a not in ("-v", "--verbose")]
+    use_universal_proxy = (
+        any(a in ("--universal-proxy", "universal") for a in extra_args)
+        or os.environ.get("CODEX_USE_UNIVERSAL_PROXY", "").strip().lower() in ("1", "true", "yes")
+    )
+    cli_extra_args = [
+        a for a in extra_args if a not in ("-v", "--verbose", "--universal-proxy", "universal")
+    ]
 
     def log(msg: str) -> None:
         if verbose:
@@ -125,23 +242,62 @@ def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
     for logger_name in ("httpx", "httpcore", "urllib3", "codex.proxy.web_search"):
         logging.getLogger(logger_name).setLevel(logging.WARNING)
 
+    # 0.5 Ensure isolated AppData config.toml and bundled plugins/node_repl exist before probe / universal proxy
+    appdata_path = Path(get_appdata_dir())
+    sync_bundled_plugins_and_node_repl(appdata_path)
+
     # 1. Run live health probe & auto-sync config (quiet by default to avoid CLI terminal pollution)
     run_launch_probe(quiet=not verbose)
 
-    port = int(os.environ.get("CODEX_PROXY_PORT", os.environ.get("LOCAL_API_PORT", 8000)))
+    if use_universal_proxy:
+        port = int(os.environ.get("UNIVERSAL_PROXY_PORT", DEFAULT_UNIVERSAL_PROXY_PORT))
+    else:
+        port = int(os.environ.get("CODEX_PROXY_PORT", os.environ.get("LOCAL_API_PORT", 8000)))
     active_model = get_active_model_id()
+    appdata = str(get_appdata_dir())
+
+    def _resolve_context_window(appdata_dir: str) -> int:
+        cfg_file = Path(appdata_dir) / "config.toml"
+        if cfg_file.exists():
+            try:
+                for line in cfg_file.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if s.startswith("model_context_window"):
+                        val = int(s.split("=", 1)[1].strip())
+                        if 0 < val < 1000000:
+                            return val
+            except Exception:
+                pass
+        for env_key in ("MODEL_CONTEXT_TOKENS", "N_CTX"):
+            raw = os.environ.get(env_key, "").strip()
+            if raw.isdigit() and int(raw) > 0:
+                return int(raw)
+        return 65536
+
+    context_window = _resolve_context_window(appdata)
 
     # 2. Start the local proxy route
-    log(f"[*] Opening local proxy route on port {port}...")
-    try:
-        server = start_in_process_proxy(port=port)
-        log(f"[+] Proxy route is live: http://127.0.0.1:{port}/v1")
-    except OSError as e:
-        log(f"[!] Warning: Port {port} binding issue: {e}")
-        server = None
+    server = None
+    universal_proc = None
+    if use_universal_proxy:
+        log(f"[*] Starting codex-universal-proxy on port {port}...")
+        universal_proc = start_universal_proxy(
+            port=port,
+            model_id=active_model,
+            codex_home=appdata,
+            verbose=verbose,
+        )
+        log(f"[+] codex-universal-proxy is live: http://127.0.0.1:{port}/v1")
+    else:
+        log(f"[*] Opening local proxy route on port {port}...")
+        try:
+            server = start_in_process_proxy(port=port)
+            log(f"[+] Proxy route is live: http://127.0.0.1:{port}/v1")
+        except OSError as e:
+            log(f"[!] Warning: Port {port} binding issue: {e}")
+            server = None
 
     # 3. Configure environment variables for official Codex CLI
-    appdata = str(get_appdata_dir())
     env = dict(os.environ)
     env["CODEX_HOME"] = appdata
     env["OPENAI_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
@@ -196,6 +352,17 @@ def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
         cmd_args.append("--search")
     cmd_args.extend(["-c", "tools.web_search=true"])
 
+    if use_universal_proxy and not any("model_reasoning_effort" in a for a in cli_extra_args):
+        effort = os.environ.get("MODEL_REASONING_EFFORT", "medium").strip() or "medium"
+        cmd_args.extend(["-c", f'model_reasoning_effort="{effort}"'])
+
+    if use_universal_proxy and not any("model_context_window" in a for a in cli_extra_args):
+        compact_limit = int(context_window * 0.88)
+        cmd_args.extend([
+            "-c", f"model_context_window={context_window}",
+            "-c", f"model_auto_compact_token_limit={compact_limit}",
+        ])
+
     cmd_args.extend(cli_extra_args)
 
     log(f"Launching Codex CLI [{active_model} GPU via gpt-5.5 client profile] in: {work_dir}\n")
@@ -213,6 +380,8 @@ def run_assistant_session(caller_dir: str, extra_args: List[str]) -> int:
     finally:
         # 5. Clean shutdown: automatically close proxy route & background processes
         log("\n[*] Stopping background proxy server and freeing port...")
+        if universal_proc is not None:
+            stop_universal_proxy(universal_proc)
         if server is not None:
             try:
                 server.shutdown()

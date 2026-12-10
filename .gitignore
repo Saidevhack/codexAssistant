@@ -92,3 +92,8 @@ desktop.ini
 *.sublime-workspace
 
 fibonacci_script.py
+
+# ------------------------------------------------------------------------------
+# 7. Nested standalone repos (managed separately on their own forks)
+# ------------------------------------------------------------------------------
+codex-universal-proxy/

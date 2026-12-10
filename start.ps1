@@ -6,6 +6,7 @@
     the Kaggle Control Hub, or MCP Server Manager with automatic self-healing.
 .EXAMPLE
     .\start.ps1
+    .\start.ps1 desktop
     .\start.ps1 hub
     .\start.ps1 mcp status
 #>
@@ -44,6 +45,9 @@ if ($Command -in @("hub", "--hub", "kaggle")) {
 } elseif ($Command -in @("mcp", "--mcp")) {
     Set-Location $ScriptDir
     & $VenvPython -m codex.mcp @RemainingArgs
+} elseif ($Command -in @("desktop", "--desktop", "app")) {
+    Set-Location $ScriptDir
+    & $VenvPython -m codex.universal_proxy desktop @RemainingArgs
 } else {
     $AllArgs = @()
     if ($Command) { $AllArgs += $Command }

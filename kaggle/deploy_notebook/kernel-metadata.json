@@ -1,6 +1,6 @@
 {
-  "id": "rohitvijayadapa/assistant-worker-rohitvijayadapa",
-  "title": "Assistant Worker (rohitvijayadapa)",
+  "id": "rohitvijayadapa2006/assistant-worker-rohitvijayadapa2006",
+  "title": "Assistant Worker (rohitvijayadapa2006)",
   "code_file": "worker.py",
   "language": "python",
   "kernel_type": "script",
@@ -12,10 +12,12 @@
   "dataset_sources": [
     "rohitvijayadapa/ornith-runtime-wheels",
     "rohitvijayadapa/ornith-runtime-cuda12-sm75",
-    "saitejavenkatavinay/qwen36-35b-a3b-q4km",
+    "saitejavenkatavinay/ornith-qwen38-27b",
     "saitejavenkatavinay/qwen36-35b-mmproj"
   ],
   "competition_sources": [],
   "kernel_sources": [],
-  "model_sources": []
+  "model_sources": [
+    "saitejavenkatavinay/ornith-qwen38-27b/gguf/q4-k-m-vision/1"
+  ]
 }

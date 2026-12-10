@@ -1,9 +1,9 @@
 suppress_unstable_features_warning = true
 model = "gpt-5.5"
 model_provider = "assistant-gpu-proxy"
-model_reasoning_effort = "low"
-model_context_window = 115200
-model_auto_compact_token_limit = 101376
+model_reasoning_effort = "medium"
+model_context_window = 180000
+model_auto_compact_token_limit = 160000
 tool_output_token_limit = 16000
 
 [agents]
@@ -31,11 +31,11 @@ wire_api = "responses"
 
 [marketplaces.openai-bundled]
 source_type = "local"
-source = "\\\\?\\C:\\Users\\teja9\\.codex\\.tmp\\bundled-marketplaces\\openai-bundled"
+source = "\\\\?\\C:\\Users\\rohit\\.codex\\.tmp\\bundled-marketplaces\\openai-bundled"
 
 [marketplaces.openai-primary-runtime]
 source_type = "local"
-source = "\\\\?\\C:\\Users\\teja9\\.cache\\codex-runtimes\\codex-primary-runtime\\plugins\\openai-primary-runtime"
+source = "\\\\?\\C:\\Users\\rohit\\.cache\\codex-runtimes\\codex-primary-runtime\\plugins\\openai-primary-runtime"
 
 [plugins."codex-app-tools@openai-bundled"]
 enabled = false
@@ -62,32 +62,32 @@ enabled = false
 enabled = true
 
 [plugins."unified-computer-use@openai-bundled"]
-enabled = false
+enabled = true
 
 [plugins."chrome@openai-bundled"]
 enabled = true
 
 [plugins."computer-use@openai-bundled"]
-enabled = false
+enabled = true
 
 [mcp_servers.node_repl]
 args = []
-command = "C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node_repl.exe"
+command = "C:\\Users\\rohit\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\a708e72b10c27b59\\bin\\node_repl.exe"
 env_vars = [ "BROWSER_USE_ACCESS_EXECUTOR_ID", "BROWSER_USE_ACCESS_PIPE_PATH", "BROWSER_USE_ACCESS_VERIFYING_IDENTITY", "CODEX_WINDOWS_REGISTERED_CORE",]
 startup_timeout_sec = 120
 
 [mcp_servers.node_repl.env]
 NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS = "1000"
-NODE_REPL_NODE_MODULE_DIRS = "C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node_modules"
-NODE_REPL_NODE_PATH = "C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node.exe"
-NODE_REPL_TRUSTED_CODE_PATHS = "C:\\Users\\teja9\\.codex;C:\\Users\\teja9\\AppData\\Roaming\\Assistant;C:\\Users\\teja9\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\9c26d707817e90a7\\bin\\node_modules"
+NODE_REPL_NODE_MODULE_DIRS = "C:\\Users\\rohit\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\a708e72b10c27b59\\bin\\node_modules"
+NODE_REPL_NODE_PATH = "C:\\Users\\rohit\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\a708e72b10c27b59\\bin\\node.exe"
+NODE_REPL_TRUSTED_CODE_PATHS = "C:\\Users\\rohit\\.codex;C:\\Users\\rohit\\AppData\\Roaming\\Assistant;C:\\Users\\rohit\\AppData\\Local\\OpenAI\\Codex\\runtimes\\cua_node\\a708e72b10c27b59\\bin\\node_modules"
 BROWSER_USE_AVAILABLE_BACKENDS = "chrome,iab,mcpapps"
 BROWSER_USE_SECURITY_MODE = "disabled-for-local-testing"
 BROWSER_USE_TINYSKY_ENABLED = "1"
 NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER = ""
 NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME = ""
 BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
-BROWSER_USE_CODEX_APP_VERSION = "26.1027.30824"
-NODE_REPL_TRUSTED_SERVICES = "{\"browser\":\"C:/Users/teja9/.codex/plugins/cache/openai-bundled/browser/26.1027.30824/scripts/browser-service.mjs\",\"sky\":\"@oai/sky/service\"}"
+BROWSER_USE_CODEX_APP_VERSION = "26.1201.41126"
+NODE_REPL_TRUSTED_SERVICES = "{\"browser\":\"C:/Users/rohit/.codex/plugins/cache/openai-bundled/browser/26.1201.41126/scripts/browser-service.mjs\",\"sky\":\"@oai/sky/service\"}"
 NODE_REPL_UNTRUSTED_ENV_ALLOWLIST = "CODEX_WINDOWS_REGISTERED_CORE"
 NODE_REPL_INSTRUCTIONS_USE_CASE_COMPUTER_USE = ""
