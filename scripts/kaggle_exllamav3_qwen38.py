@@ -13,7 +13,9 @@ import json
 import os
 import queue
 import select
+import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -25,11 +27,17 @@ import zipfile
 from pathlib import Path
 
 TARGET_REPO = os.getenv("EXL3_TARGET_REPO", "r0b0tlab/Qwen3.8-27B-EXL3-4.00bpw")
-DRAFT_REPO = os.getenv("EXL3_DRAFT_REPO", "r0b0tlab/Qwen3.8-27B-DFlash2-EXL3-4.00bpw")
-MAX_SEQ_LEN = ((int(os.getenv("N_CTX", "131072")) + 255) // 256) * 256
+DRAFT_REPO = os.getenv("EXL3_DRAFT_REPO", "parth-thakre/Qwen3.8-27B-DFlash2-EXL3-3.0bpw")
+MAX_SEQ_LEN = ((int(os.getenv("N_CTX", "150000")) + 255) // 256) * 256
 CACHE_SIZE = ((int(os.getenv("EXL3_CACHE_SIZE", str(MAX_SEQ_LEN))) + 255) // 256) * 256
-CACHE_MODE = os.getenv("EXL3_CACHE_MODE", "Q8")  # FP16, Q8, Q6, or Q4
+_DEFAULT_CACHE_MODE = "Q4" if MAX_SEQ_LEN > 65536 else "Q8"
+CACHE_MODE = os.getenv("EXL3_CACHE_MODE", _DEFAULT_CACHE_MODE)  # FP16, Q8, Q6, or Q4
 DRAFT_CACHE_MODE = os.getenv("EXL3_DRAFT_CACHE_MODE", "Q8")
+# DFlash2 draft tuning: community Qwen3.8-27B coding recipe = fixed n=7, dynamic off.
+# Re-enable dynamic drafting with EXL3_DYNAMIC_DRAFT=1 (draft_confidence then matters).
+DRAFT_NUM_TOKENS = int(os.getenv("EXL3_DRAFT_NUM_TOKENS", "7"))
+DYNAMIC_DRAFT = os.getenv("EXL3_DYNAMIC_DRAFT", "0").strip().lower() in ("1", "true", "yes")
+DRAFT_CONFIDENCE = float(os.getenv("EXL3_DRAFT_CONFIDENCE", "0.7"))
 TENSOR_PARALLEL = os.getenv("EXL3_TENSOR_PARALLEL", "1").strip().lower() in ("1", "true", "yes")
 TP_BACKEND = os.getenv("EXL3_TP_BACKEND", "nccl").strip().lower()
 TARGET_TEMPERATURE = float(os.getenv("EXL3_TEMPERATURE", "0.7"))
@@ -38,8 +46,7 @@ TARGET_TOP_K = int(os.getenv("EXL3_TOP_K", "20"))
 DEFAULT_REASONING_EFFORT = os.getenv("EXL3_REASONING_EFFORT", "medium").strip().lower() or "medium"
 FORCE_SAMPLING = os.getenv("EXL3_FORCE_SAMPLING", "0").strip().lower() in ("1", "true", "yes")
 CHUNK_SIZE = int(os.getenv("EXL3_CHUNK_SIZE", "4096"))
-MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "sk-ant-api03-fakekey1234")
-MODEL_ALIAS = "qwen38-27b-exl3"
+MASTER_KEY = os.getenv("LITELLM_MASTER_KEY") or secrets.token_urlsafe(32)
 
 BASE_DIR = Path("/tmp/exl3_qwen38")
 MODELS_DIR = BASE_DIR / "models"
@@ -61,8 +68,7 @@ def _write_tabby_config(
     tp_backend: str = TP_BACKEND,
     cache_mode: str = CACHE_MODE,
 ) -> None:
-    """Write TabbyAPI config.yml; TP=2 uses tp_backend + n=7, layer-split uses balanced [9.5, 9.5]."""
-    draft_tokens = 7 if tensor_parallel else 4
+    """Write TabbyAPI config.yml; TP=2 uses tp_backend + n=7, layer-split uses [8.5, 10.5]."""
     if tensor_parallel:
         split_block = (
             f"  tensor_parallel_backend: {tp_backend}\n"
@@ -112,15 +118,15 @@ draft_model:
   draft_model_dir: {MODELS_DIR}
   draft_model_name: {draft_name}
   draft_cache_mode: {DRAFT_CACHE_MODE}
-  draft_num_tokens: {draft_tokens}
-  dynamic_draft: true
-  draft_confidence: 0.4
+  draft_num_tokens: {DRAFT_NUM_TOKENS}
+  dynamic_draft: {"true" if DYNAMIC_DRAFT else "false"}
+  draft_confidence: {DRAFT_CONFIDENCE}
 
 developer:
   uvloop: true
 """
     (TABBY_DIR / "config.yml").write_text(config_yml, encoding="utf-8")
-    print(f"[OK] TabbyAPI config.yml written (tensor_parallel={tensor_parallel}, tp_backend={tp_backend if tensor_parallel else 'n/a'}, max_seq_len={MAX_SEQ_LEN}, cache_size={CACHE_SIZE}, kv={cache_mode}, draft_num_tokens={draft_tokens}).", flush=True)
+    print(f"[OK] TabbyAPI config.yml written (tensor_parallel={tensor_parallel}, tp_backend={tp_backend if tensor_parallel else 'n/a'}, max_seq_len={MAX_SEQ_LEN}, cache_size={CACHE_SIZE}, kv={cache_mode}, draft_num_tokens={DRAFT_NUM_TOKENS}, dynamic_draft={DYNAMIC_DRAFT}, draft_confidence={DRAFT_CONFIDENCE}).", flush=True)
 
 
 def _cleanup_exl3_ipc() -> None:
@@ -431,31 +437,45 @@ class BearerGatewayHandler(http.server.BaseHTTPRequestHandler):
                 payload["tools"] = sorted_tools
                 changed = True
 
-        # Merge all system/developer messages into index 0 only when needed
+        # Only merge contiguous leading system/developer messages; keep any later ones in place as "user"
+        # so mid-thread developer injections never mutate messages[0] and bust the KV cache from Token 0.
         msgs = payload.get("messages")
         if isinstance(msgs, list) and msgs:
-            has_multi_sys = sum(
-                1 for m in msgs if isinstance(m, dict) and m.get("role") in ("system", "developer")
-            ) > 1
-            first_is_plain_sys = (
-                isinstance(msgs[0], dict)
+            lead_sys = []
+            idx = 0
+            while idx < len(msgs) and isinstance(msgs[idx], dict) and msgs[idx].get("role") in ("system", "developer"):
+                c = msgs[idx].get("content", "")
+                if isinstance(c, list):
+                    c = "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+                if c:
+                    lead_sys.append(str(c))
+                idx += 1
+
+            tail_changed = False
+            new_tail = []
+            for m in msgs[idx:]:
+                if isinstance(m, dict) and m.get("role") in ("system", "developer"):
+                    c = m.get("content", "")
+                    if isinstance(c, list):
+                        c = "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+                    new_m = dict(m)
+                    new_m["role"] = "user"
+                    new_m["content"] = str(c) if c is not None else ""
+                    new_tail.append(new_m)
+                    tail_changed = True
+                else:
+                    new_tail.append(m)
+
+            first_already_plain_sys = (
+                idx == 1
+                and isinstance(msgs[0], dict)
                 and msgs[0].get("role") == "system"
                 and isinstance(msgs[0].get("content"), str)
             )
-            if has_multi_sys or not first_is_plain_sys:
-                sys_parts = []
-                non_sys = []
-                for m in msgs:
-                    if isinstance(m, dict) and m.get("role") in ("system", "developer"):
-                        c = m.get("content", "")
-                        if isinstance(c, list):
-                            c = "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
-                        if c:
-                            sys_parts.append(str(c))
-                    else:
-                        non_sys.append(m)
-                if sys_parts:
-                    payload["messages"] = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
+            if (idx > 0 and not first_already_plain_sys) or tail_changed:
+                new_msgs = ([{"role": "system", "content": "\n\n".join(lead_sys)}] if lead_sys else []) + new_tail
+                if new_msgs != msgs:
+                    payload["messages"] = new_msgs
                     changed = True
 
         return json.dumps(payload).encode("utf-8") if changed else body
@@ -479,7 +499,14 @@ class BearerGatewayHandler(http.server.BaseHTTPRequestHandler):
         if body is not None:
             headers["Content-Length"] = str(len(body))
         is_infer = method == "POST" and req_path.endswith(("/chat/completions", "/completions"))
+        req_wants_stream = False
+        if is_infer and body:
+            try:
+                req_wants_stream = bool(json.loads(body.decode("utf-8")).get("stream"))
+            except Exception:
+                req_wants_stream = False
         acquired = False
+        early_sse_sent = False
         conn: http.client.HTTPConnection | None = None
         try:
             # Serialize inference requests so concurrent subagent calls don't evict the prefix KV cache
@@ -497,13 +524,38 @@ class BearerGatewayHandler(http.server.BaseHTTPRequestHandler):
             conn.request(method, self.path, body=body, headers=headers)
 
             # Wait for upstream response headers while polling client liveness every 0.25s.
-            # Because conn.getresponse() hasn't called makefile() yet, conn.close() closes the OS fd immediately.
+            # When stream=True, send SSE headers + periodic keepalives immediately to beat Cloudflare's 100s origin timeout.
             if is_infer and conn.sock is not None:
+                last_keepalive = time.monotonic()
+                if req_wants_stream:
+                    try:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "close")
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.end_headers()
+                        ka = b": keepalive\n\n"
+                        self.wfile.write(f"{len(ka):X}\r\n".encode("ascii") + ka + b"\r\n")
+                        self.wfile.flush()
+                        early_sse_sent = True
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        print(f"[Gateway] Client disconnected before prefill: {method} {self.path}", flush=True)
+                        return
                 prefill_deadline = time.monotonic() + 600.0
                 while time.monotonic() < prefill_deadline:
                     if _client_disconnected(self.connection):
                         print(f"[Gateway] Client disconnected during prefill: {method} {self.path}", flush=True)
                         return
+                    if early_sse_sent and time.monotonic() - last_keepalive >= 15.0:
+                        try:
+                            ka = b": keepalive\n\n"
+                            self.wfile.write(f"{len(ka):X}\r\n".encode("ascii") + ka + b"\r\n")
+                            self.wfile.flush()
+                            last_keepalive = time.monotonic()
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            print(f"[Gateway] Client disconnected during prefill: {method} {self.path}", flush=True)
+                            return
                     readable, _, _ = select.select([conn.sock], [], [], 0.25)
                     if readable:
                         break
@@ -514,16 +566,26 @@ class BearerGatewayHandler(http.server.BaseHTTPRequestHandler):
                 print(f"[Gateway] Client disconnected during prefill: {method} {self.path}", flush=True)
                 return
 
-            self.send_response(resp.status)
-            is_sse = "text/event-stream" in resp.getheader("Content-Type", "")
-            for k, v in resp.getheaders():
-                if k.lower() not in ("transfer-encoding", "content-length", "connection", "keep-alive", "proxy-connection", "server", "date"):
-                    self.send_header(k, v)
-            self.send_header("Connection", "close")
+            if early_sse_sent and resp.status >= 400:
+                err_text = resp.read().decode("utf-8", errors="replace")
+                err_evt = f"data: {json.dumps({'error': {'message': err_text, 'code': resp.status}})}\n\ndata: [DONE]\n\n".encode("utf-8")
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                    self.wfile.write(f"{len(err_evt):X}\r\n".encode("ascii") + err_evt + b"\r\n0\r\n\r\n")
+                    self.wfile.flush()
+                return
+
+            is_sse = early_sse_sent or ("text/event-stream" in resp.getheader("Content-Type", ""))
+            if not early_sse_sent:
+                self.send_response(resp.status)
+                for k, v in resp.getheaders():
+                    if k.lower() not in ("transfer-encoding", "content-length", "connection", "keep-alive", "proxy-connection", "server", "date"):
+                        self.send_header(k, v)
+                self.send_header("Connection", "close")
+                if is_sse:
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.flush()
             if is_sse:
-                self.send_header("Transfer-Encoding", "chunked")
-                self.end_headers()
-                self.wfile.flush()
                 q: queue.Queue[bytes | None] = queue.Queue(maxsize=256)
                 pump_stop = threading.Event()
 
@@ -698,8 +760,9 @@ def _stop_previous_runs() -> int:
 
     if TABBY_PID_FILE.exists():
         try:
-            old_pid = int(TABBY_PID_FILE.read_text(encoding="utf-8").strip())
-            os.kill(old_pid, 9)
+            old_pgid = int(TABBY_PID_FILE.read_text(encoding="utf-8").strip())
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(old_pgid, signal.SIGKILL)
         except Exception:
             pass
         try:
@@ -708,7 +771,7 @@ def _stop_previous_runs() -> int:
             pass
 
     subprocess.run(
-        "pkill -9 -f 'tabbyAPI/main.py' || pkill -9 -f 'main.py' || true; "
+        "pkill -9 -f 'tabbyAPI/main.py' || true; "
         "pkill -9 -f cloudflared || true; pkill -9 -f 'localhost.run' || true",
         shell=True,
     )
@@ -905,19 +968,10 @@ def start_cloudflared(
 def _stream_logs(proc: subprocess.Popen) -> None:
     if not proc.stdout:
         return
-    buf = ""
-    while True:
-        ch = proc.stdout.read(1)
-        if not ch:
-            if buf:
-                print(f"[TabbyAPI] {buf}", flush=True)
-            break
-        if ch in ("\n", "\r"):
-            if buf:
-                print(f"[TabbyAPI] {buf}", flush=True)
-                buf = ""
-        else:
-            buf += ch
+    for raw_line in proc.stdout:
+        line = raw_line.rstrip("\r\n")
+        if line:
+            print(f"[TabbyAPI] {line}", flush=True)
 
 
 def _gpu_vram_summary() -> str:
@@ -948,10 +1002,11 @@ def _launch_and_probe_tabby(env: dict[str, str], tensor_parallel: bool) -> tuple
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        start_new_session=True,
         env=env,
     )
     try:
-        TABBY_PID_FILE.write_text(str(server_proc.pid), encoding="utf-8")
+        TABBY_PID_FILE.write_text(str(os.getpgid(server_proc.pid)), encoding="utf-8")
     except OSError:
         pass
     threading.Thread(target=_stream_logs, args=(server_proc,), daemon=True).start()
@@ -1048,11 +1103,9 @@ def _launch_and_probe_tabby(env: dict[str, str], tensor_parallel: bool) -> tuple
                 print(f"[Phase 3.5] {label} PASSED in {dt:.2f}s | completion_tokens={comp_toks} | ~{tps:.1f} tok/s", flush=True)
         return server_proc, detected_port
     except Exception:
-        try:
-            server_proc.kill()
-        except Exception:
-            pass
-        subprocess.run("pkill -9 -f 'main.py' || true", shell=True)
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(os.getpgid(server_proc.pid), signal.SIGKILL)
+        subprocess.run("pkill -9 -f 'tabbyAPI/main.py' || true", shell=True)
         _cleanup_exl3_ipc()
         raise
 
@@ -1114,8 +1167,7 @@ def main() -> None:
     env["NCCL_P2P_DISABLE"] = "1"
     env["NCCL_IB_DISABLE"] = "1"
     env["NCCL_SHM_DISABLE"] = "0"
-    env["NCCL_P2P_LEVEL"] = "SYS"
-    env["NCCL_MIN_NCHANNELS"] = "1"
+    env["NCCL_MIN_NCHANNELS"] = os.getenv("NCCL_MIN_NCHANNELS", "2")
     env["NCCL_ALGO"] = os.getenv("NCCL_ALGO", "Ring")
     env["NCCL_PROTO"] = os.getenv("NCCL_PROTO", "LL")
     env["TORCH_NCCL_AVOID_RECORD_STREAMS"] = os.getenv("TORCH_NCCL_AVOID_RECORD_STREAMS", "1")
@@ -1163,6 +1215,7 @@ def main() -> None:
         _kernel_state()["gateways"].append(gw)
         threading.Thread(target=gw.serve_forever, daemon=True).start()
         print(f"[Phase 4] Auth Gateway listening on :{gw_port} -> :{detected_port}", flush=True)
+        print(f"API KEY: {MASTER_KEY}", flush=True)
 
         threading.Thread(target=start_cloudflared, args=(gw_port, _TUNNEL_STOP_EVENT, my_gen), daemon=True).start()
         while server_proc.poll() is None:
@@ -1180,11 +1233,9 @@ def main() -> None:
                 pass
             _ACTIVE_GW = None
         if server_proc is not None:
-            try:
-                server_proc.kill()
-            except Exception:
-                pass
-        subprocess.run("pkill -9 -f 'tabbyAPI/main.py' || pkill -9 -f 'main.py' || true; pkill -9 -f cloudflared || true", shell=True)
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(os.getpgid(server_proc.pid), signal.SIGKILL)
+        subprocess.run("pkill -9 -f 'tabbyAPI/main.py' || true; pkill -9 -f cloudflared || true", shell=True)
 
 
 if __name__ == "__main__":

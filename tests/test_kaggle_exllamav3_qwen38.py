@@ -23,8 +23,8 @@ def test_write_tabby_config_includes_security_and_sampling_defaults(tmp_path, mo
     assert "  top_p:\n    override: 0.95\n    force: false" in cfg
     assert "  top_k:\n    override: 20\n    force: false" in cfg
     assert "  chunk_size: 4096" in cfg
-    assert "  max_seq_len: 131072" in cfg
-    assert "  cache_size: 131072" in cfg
+    assert "  max_seq_len: 150016" in cfg
+    assert "  cache_size: 150016" in cfg
     assert "developer:\n  uvloop: true" in cfg
     assert "tensor_parallel: true" in cfg
 
@@ -173,9 +173,30 @@ def test_gateway_auth_sanitization_chunked_sse_and_disconnect(monkeypatch):
         body_text = resp.read().decode("utf-8")
         conn.close()
         assert "Qwen3.8-27B-EXL3-4.00bpw" in body_text
-        assert "sys1\\n\\ndev2" in body_text
+        assert '"echo_sys": "sys1"' in body_text
+        assert "sys1\\n\\ndev2" not in body_text
         assert '"echo_top_k": 20' in body_text
         assert "data: [DONE]" in body_text
+
+        # 2a. Contiguous leading system+developer messages merge at index 0, while mid-thread ones stay in place as user
+        leading_merged = json.loads(
+            runner.BearerGatewayHandler._sanitize_for_tabby(
+                None,
+                json.dumps({
+                    "messages": [
+                        {"role": "developer", "content": "lead1"},
+                        {"role": "system", "content": "lead2"},
+                        {"role": "user", "content": "hi"},
+                        {"role": "developer", "content": "mid_dev"},
+                    ],
+                }).encode("utf-8"),
+            ).decode("utf-8")
+        )
+        assert leading_merged["messages"] == [
+            {"role": "system", "content": "lead1\n\nlead2"},
+            {"role": "user", "content": "hi"},
+            {"role": "user", "content": "mid_dev"},
+        ]
 
         # 2b. Omitted sampling & reasoning_effort default to 0.7 / 0.95 / 20 / medium, and tools sort deterministically
         raw_sanitized = json.loads(

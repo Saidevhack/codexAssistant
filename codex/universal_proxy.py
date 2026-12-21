@@ -93,7 +93,7 @@ def build_serve_command(
     return cmd
 
 
-def _wait_for_port(port: int, host: str = "127.0.0.1", timeout_s: float = 10.0) -> bool:
+def _wait_for_port(port: int, host: str = "127.0.0.1", timeout_s: float = 30.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -248,12 +248,14 @@ def launch_codex_desktop_app() -> bool:
 
 def _resolve_desktop_context_limits() -> tuple[int, int]:
     """Resolve (model_context_window, model_auto_compact_token_limit) from env or defaults."""
+    compact_raw = os.environ.get("MODEL_AUTO_COMPACT_TOKENS", "").strip()
     for key in ("MODEL_CONTEXT_TOKENS", "N_CTX"):
         raw = os.environ.get(key, "").strip()
         if raw.isdigit() and int(raw) > 0:
             ctx = int(raw)
-            return ctx, int(ctx * 0.75)
-    return 180000, 135000
+            compact = int(compact_raw) if (compact_raw.isdigit() and int(compact_raw) > 0) else int(ctx * 0.8)
+            return ctx, compact
+    return 150000, 120000
 
 
 def sync_desktop_context_limits(

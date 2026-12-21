@@ -13,7 +13,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from codex.config.storage import get_appdata_dir, get_config_path
 
@@ -102,6 +102,39 @@ class MCPRegistry:
         py_exe = str(venv_python) if venv_python.exists() else sys.executable
         return py_exe, ["-m", srv.module_path]
 
+    def _project_root(self) -> Path:
+        return Path(__file__).resolve().parent.parent.parent
+
+    def _env_block(self, server_id: str) -> str:
+        """TOML subtable so the venv python can import the assistant packages.
+
+        The Codex app spawns MCP servers with an arbitrary CWD and no
+        PYTHONPATH, so every generated section carries an explicit env block.
+        """
+        root = str(self._project_root())
+        return f"\n[mcp_servers.{server_id}.env]\nPYTHONPATH = '{root}'\n"
+
+    def _ensure_env_block(self, text: str, server_id: str) -> Tuple[str, bool]:
+        """Idempotently ensure [mcp_servers.<id>.env] with a current PYTHONPATH exists."""
+        env_header = f"[mcp_servers.{server_id}.env]"
+        root = str(self._project_root())
+        if env_header in text:
+            pattern = rf"(\[{re.escape(env_header)}\][^\[]*?PYTHONPATH\s*=\s*)(?:\"[^\"]*\"|\'[^\']*\')"
+            new_text = re.sub(pattern, lambda m: f"{m.group(1)}'{root}'", text, flags=re.DOTALL)
+            return new_text, new_text != text
+        # Section exists but no env block: insert it right after the main section.
+        lines = text.splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            if line.strip() == f"[mcp_servers.{server_id}]":
+                break
+        else:
+            return text, False
+        j = i + 1
+        while j < len(lines) and not lines[j].lstrip().startswith("["):
+            j += 1
+        lines[j:j] = [f"\n[mcp_servers.{server_id}.env]\n", f"PYTHONPATH = '{root}'\n"]
+        return "".join(lines), True
+
     def sync_to_config_toml(self, config_path: Optional[Path] = None) -> None:
         """
         Ensures all enabled MCP servers are declared in config.toml
@@ -125,7 +158,7 @@ class MCPRegistry:
             args_json = ", ".join(f'"{a}"' for a in args)
 
             if section_header not in text:
-                mcp_block = f"\n\n{section_header}\ncommand = '{py_exe}'\nargs = [{args_json}]\n"
+                mcp_block = f"\n\n{section_header}\ncommand = '{py_exe}'\nargs = [{args_json}]\n" + self._env_block(server_id)
                 text += mcp_block
                 updated = True
             else:
@@ -133,6 +166,9 @@ class MCPRegistry:
                 new_text = re.sub(pattern, lambda m: f"{m.group(1)}'{py_exe}'", text, flags=re.DOTALL)
                 if new_text != text:
                     text = new_text
+                    updated = True
+                text, env_updated = self._ensure_env_block(text, server_id)
+                if env_updated:
                     updated = True
 
         if updated:
@@ -178,7 +214,8 @@ def main() -> None:
     run_parser.add_argument("server_id", choices=list(AVAILABLE_SERVERS.keys()), help="ID of the MCP server to run")
 
     # sync
-    subparsers.add_parser("sync", help="Sync enabled MCP servers into config.toml")
+    sync_parser = subparsers.add_parser("sync", help="Sync enabled MCP servers into config.toml")
+    sync_parser.add_argument("--target", default=None, help="Explicit config.toml path (default: resolved via CODEX_HOME/AppData)")
 
     args = parser.parse_args()
     reg = get_registry()
@@ -191,8 +228,9 @@ def main() -> None:
     elif args.action == "run":
         reg.run_server(args.server_id)
     elif args.action == "sync":
-        reg.sync_to_config_toml()
-        print("[+] Synced enabled MCP servers to config.toml.")
+        target = Path(args.target).expanduser().resolve() if getattr(args, "target", None) else None
+        reg.sync_to_config_toml(target)
+        print(f"[+] Synced enabled MCP servers to {target or get_config_path()}.")
     else:
         parser.print_help()
 
