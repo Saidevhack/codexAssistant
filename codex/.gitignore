@@ -1,0 +1,23 @@
+# Python virtual environment
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+*.env.local
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Logs
+*.log
+
+
+# Local agent instructions - keep on disk, do not commit
+Agent.md
+MEMORY.md
